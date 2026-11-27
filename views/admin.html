@@ -376,6 +376,15 @@
             <p class="text-sm">點擊「新增房源」開始建立第一個房源</p>
           </div>
         </div>
+
+        <!-- Recycle bin -->
+        <div id="trashSection" class="hidden mt-8">
+          <h2 class="text-base font-semibold mb-1">已刪除房源 <span id="trashCount" class="text-text-secondary font-normal"></span></h2>
+          <p class="text-xs text-text-secondary mb-3">刪除的房源會先放在這裡，可以「復原」回房源列表；「永久刪除」後就無法再救回。</p>
+          <div class="card">
+            <div id="trashList" class="divide-y divide-border-subdued"></div>
+          </div>
+        </div>
       </div>
 
       <!-- View: Property Form (Add/Edit) -->
@@ -1807,7 +1816,7 @@ function updateBreadcrumb(view) {
 function renderCurrentView() {
   switch (currentView) {
     case 'dashboard': renderDashboard(); break;
-    case 'properties': renderPropertyList(); break;
+    case 'properties': renderPropertyList(); loadTrash(); break;
     case 'property-form': break; // Form is rendered when opening
     case 'regions': renderRegionList(); break;
     case 'homepage': loadHomepageSettings(); break;
@@ -1907,6 +1916,51 @@ function renderPropertyList() {
         </svg>
       </div>`;
   }).join('');
+}
+
+// ==================== RECYCLE BIN ====================
+async function loadTrash() {
+  const section = document.getElementById('trashSection');
+  let items = [];
+  try { items = (await apiGet('/trash')) || []; } catch (err) { items = []; }
+  if (items.length === 0) { section.classList.add('hidden'); return; }
+  section.classList.remove('hidden');
+  document.getElementById('trashCount').textContent = '(' + items.length + ')';
+  document.getElementById('trashList').innerHTML = items.map(t => `
+    <div class="flex items-center gap-4 px-5 py-3 flex-wrap">
+      <div class="w-14 h-10 rounded-lg overflow-hidden bg-surface flex-shrink-0">
+        ${t.cover ? `<img src="${escHtml(t.cover)}" class="w-full h-full object-cover opacity-60" onerror="this.style.display='none'">` : ''}
+      </div>
+      <div class="min-w-0 flex-1">
+        <p class="text-sm font-medium truncate">${escHtml(localDisplay(t.name))}</p>
+        <p class="text-xs text-text-secondary truncate">${escHtml(t.id)} · 刪除於 ${escHtml(t.deletedAt || '')} · ${t.imageCount} 張</p>
+      </div>
+      <button class="btn btn-default" onclick="restoreTrash('${escHtml(t.id)}')">復原</button>
+      <button class="btn btn-destructive" onclick="purgeTrash('${escHtml(t.id)}')">永久刪除</button>
+    </div>`).join('');
+}
+
+async function restoreTrash(id) {
+  try {
+    await apiPost('/trash/' + encodeURIComponent(id) + '/restore', {});
+    await loadData();
+    renderPropertyList();
+    await loadTrash();
+    showToast('已復原房源', 'success');
+  } catch (err) {
+    showToast('復原失敗：' + err.message, 'error');
+  }
+}
+
+async function purgeTrash(id) {
+  if (!confirm('確定要永久刪除「' + id + '」嗎？\n永久刪除後無法復原，圖片檔也會一併刪除。')) return;
+  try {
+    await apiDelete('/trash/' + encodeURIComponent(id));
+    await loadTrash();
+    showToast('已永久刪除', 'info');
+  } catch (err) {
+    showToast('刪除失敗：' + err.message, 'error');
+  }
 }
 
 // ==================== MONTHLY STAYS ====================
@@ -2422,7 +2476,7 @@ async function saveProperty() {
 
 async function deleteProperty() {
   if (!currentPropertyId) return;
-  if (!confirm('確定要刪除「' + (document.getElementById('f-name-zh-TW').value || currentPropertyId) + '」嗎？此操作無法復原。')) return;
+  if (!confirm('確定要刪除「' + (document.getElementById('f-name-zh-TW').value || currentPropertyId) + '」嗎？\n刪除後可在「房源管理」下方的「已刪除房源」中復原。')) return;
 
   try {
     await apiDelete('/properties/' + encodeURIComponent(currentPropertyId));
@@ -2430,7 +2484,7 @@ async function deleteProperty() {
     isNewProperty = false;
     await loadData();
     navigate('properties');
-    showToast('已刪除房源', 'info');
+    showToast('已移到「已刪除房源」，可隨時復原', 'info');
   } catch (err) {
     showToast('刪除失敗：' + err.message, 'error');
   }

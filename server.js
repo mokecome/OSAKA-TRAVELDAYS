@@ -204,6 +204,14 @@ db.exec(`
     fetched_at INTEGER NOT NULL DEFAULT 0
   );
 
+  -- Admin "recycle bin": a deleted property's row + images as JSON, so it can be restored.
+  CREATE TABLE IF NOT EXISTS property_trash (
+    id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    images TEXT NOT NULL DEFAULT '[]',
+    deletedAt TEXT DEFAULT (datetime('now','localtime'))
+  );
+
   CREATE TABLE IF NOT EXISTS blog_categories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     slug TEXT UNIQUE NOT NULL,
@@ -1870,23 +1878,87 @@ app.put('/api/properties/:oldId/rename', requireAuth, (req, res) => {
   res.json({ success: true });
 });
 
-// Delete property
+// Delete property → moves it to the recycle bin (property_trash). Image files
+// stay on disk until the trash entry is permanently deleted.
 app.delete('/api/properties/:id', requireAuth, (req, res) => {
-  const images = db.prepare('SELECT url FROM property_images WHERE propertyId = ? AND isLocal = 1').all(req.params.id);
-  images.forEach(img => {
-    const filePath = path.join(__dirname, img.url);
-    if (fs.existsSync(filePath)) {
-      try { fs.unlinkSync(filePath); } catch (e) { /* ignore */ }
-    }
-  });
+  const id = req.params.id;
+  const prop = db.prepare('SELECT * FROM properties WHERE id = ?').get(id);
+  if (!prop) return res.status(404).json({ error: 'Not found' });
+  const images = db.prepare('SELECT url, isLocal, filename, sortOrder, isCover FROM property_images WHERE propertyId = ? ORDER BY sortOrder').all(id);
 
-  const transaction = db.transaction(() => {
-    db.prepare('DELETE FROM property_images WHERE propertyId = ?').run(req.params.id);
-    db.prepare('DELETE FROM properties WHERE id = ?').run(req.params.id);
-  });
+  db.transaction(() => {
+    db.prepare("INSERT OR REPLACE INTO property_trash (id, data, images, deletedAt) VALUES (?, ?, ?, datetime('now','localtime'))")
+      .run(id, JSON.stringify(prop), JSON.stringify(images));
+    db.prepare('DELETE FROM property_images WHERE propertyId = ?').run(id);
+    db.prepare('DELETE FROM properties WHERE id = ?').run(id);
+  })();
 
-  transaction();
   invalidateSSRCache();
+  res.json({ success: true });
+});
+
+// ---- Recycle bin ----
+app.get('/api/trash', requireAuth, (req, res) => {
+  const rows = db.prepare('SELECT id, data, images, deletedAt FROM property_trash ORDER BY deletedAt DESC').all();
+  res.json(rows.map(r => {
+    let data = {}, images = [];
+    try { data = JSON.parse(r.data); } catch (e) {}
+    try { images = JSON.parse(r.images); } catch (e) {}
+    const cover = images.find(i => i.isCover) || images[0];
+    return { id: r.id, name: data.name || r.id, regionId: data.regionId, deletedAt: r.deletedAt, imageCount: images.length, cover: cover ? cover.url : '' };
+  }));
+});
+
+app.post('/api/trash/:id/restore', requireAuth, (req, res) => {
+  const id = req.params.id;
+  const row = db.prepare('SELECT * FROM property_trash WHERE id = ?').get(id);
+  if (!row) return res.status(404).json({ error: '回收桶中找不到此房源' });
+  if (db.prepare('SELECT 1 FROM properties WHERE id = ?').get(id)) {
+    return res.status(409).json({ error: '已有相同 ID 的房源，無法復原' });
+  }
+  const data = JSON.parse(row.data);
+  const images = JSON.parse(row.images || '[]');
+  const cols = new Set(db.prepare('PRAGMA table_info(properties)').all().map(c => c.name));
+  const keys = Object.keys(data).filter(k => cols.has(k));
+
+  db.transaction(() => {
+    db.prepare(`INSERT INTO properties (${keys.join(', ')}) VALUES (${keys.map(k => '@' + k).join(', ')})`)
+      .run(Object.fromEntries(keys.map(k => [k, data[k]])));
+    const ins = db.prepare('INSERT INTO property_images (propertyId, url, isLocal, filename, sortOrder, isCover) VALUES (?, ?, ?, ?, ?, ?)');
+    images.forEach(img => ins.run(id, img.url, img.isLocal || 0, img.filename || '', img.sortOrder || 0, img.isCover || 0));
+    db.prepare('DELETE FROM property_trash WHERE id = ?').run(id);
+  })();
+
+  invalidateSSRCache();
+  res.json({ success: true });
+});
+
+// Permanently delete: drop the trash entry, then remove local image files that
+// no live property or other trash entry still references.
+app.delete('/api/trash/:id', requireAuth, (req, res) => {
+  const id = req.params.id;
+  const row = db.prepare('SELECT images FROM property_trash WHERE id = ?').get(id);
+  if (!row) return res.status(404).json({ error: '回收桶中找不到此房源' });
+  db.prepare('DELETE FROM property_trash WHERE id = ?').run(id);
+
+  const base = u => String(u || '').split('?')[0].replace(/^\/+/, '');
+  const inUse = new Set(db.prepare('SELECT url FROM property_images').all().map(r => base(r.url)));
+  for (const t of db.prepare('SELECT images FROM property_trash').all()) {
+    try { JSON.parse(t.images).forEach(i => inUse.add(base(i.url))); } catch (e) {}
+  }
+  const imagesRoot = path.resolve(__dirname, 'images') + path.sep;
+  let images = [];
+  try { images = JSON.parse(row.images); } catch (e) {}
+  for (const img of images) {
+    if (!img.isLocal) continue;
+    const rel = base(img.url);
+    if (!rel || inUse.has(rel)) continue;
+    const filePath = path.resolve(__dirname, rel);
+    if (!filePath.startsWith(imagesRoot)) continue;
+    for (const f of [filePath, ...webpVariantPaths(filePath)]) {
+      if (fs.existsSync(f)) { try { fs.unlinkSync(f); } catch (e) { /* ignore */ } }
+    }
+  }
   res.json({ success: true });
 });
 
