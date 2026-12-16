@@ -695,6 +695,7 @@ let ssrCacheMtime = 0; // mtime of index.html when cache was built
 function invalidateSSRCache() {
   ssrCache = null;
   ssrCacheMtime = 0;
+  roomStatusCache = null; // /api/monthly/availability (monthly.items or rooms changed)
 }
 
 // ==================== HELPERS ====================
@@ -2232,6 +2233,17 @@ async function notifyRentalRequest(id, data, email, lang) {
     header: ['送出時間', '編號'].concat(fields.map(f => f[0])),
     row: [new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Tokyo' }), id].concat(fields.map(f => f[1]))
   };
+  await postToMailWebhook(payload, `[rental-request] #${id}`);
+}
+
+// POST one payload ({secret, subject, body, replyTo, header?, row?}) to the Apps
+// Script mail webhook. Best-effort: failures are only logged. Without header/row
+// the script just sends the email and writes no spreadsheet row.
+async function postToMailWebhook(payload, logTag) {
+  if (!RENTAL_REQUEST_WEBHOOK_URL) {
+    console.log(`${logTag} saved; RENTAL_REQUEST_WEBHOOK_URL not set, no email sent`);
+    return;
+  }
   try {
     // Apps Script answers with a 302 to googleusercontent.com; fetch follows it
     const res = await fetch(RENTAL_REQUEST_WEBHOOK_URL, {
@@ -2243,7 +2255,7 @@ async function notifyRentalRequest(id, data, email, lang) {
     const text = await res.text();
     if (!res.ok || !/"ok"\s*:\s*true/.test(text)) throw new Error(`HTTP ${res.status} ${text.slice(0, 200)}`);
   } catch (err) {
-    console.error(`[rental-request] #${id} webhook failed:`, err.message);
+    console.error(`${logTag} webhook failed:`, err.message);
   }
 }
 
@@ -2290,6 +2302,151 @@ app.put('/api/rental-requests/:id', requireAuth, (req, res) => {
 
 app.delete('/api/rental-requests/:id', requireAuth, (req, res) => {
   const info = db.prepare('DELETE FROM rental_requests WHERE id = ?').run(req.params.id);
+  if (!info.changes) return res.status(404).json({ error: 'Not found' });
+  res.json({ success: true });
+});
+
+// ==================== ROOM STATUS (/monthly 房間狀態) ====================
+// Public calendar of the admin's monthly.items rooms (booked nights from the
+// iCal cache) plus the date-specific inquiry the visitor can send by email.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS room_inquiries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    data TEXT NOT NULL,
+    email TEXT NOT NULL,
+    lang TEXT DEFAULT 'zh-TW',
+    status TEXT DEFAULT 'new',
+    createdAt TEXT DEFAULT (datetime('now','localtime'))
+  );
+`);
+
+const ROOM_STATUS_DAYS = 185; // this month + 5 more
+function getMonthlyItems() {
+  try {
+    const row = db.prepare("SELECT value FROM site_settings WHERE key = 'monthly.items'").get();
+    const items = row ? JSON.parse(row.value) : [];
+    return Array.isArray(items) ? items : [];
+  } catch (e) { return []; }
+}
+function zhName(name) {
+  const o = safeParseJSON(name, null);
+  return (o && typeof o === 'object') ? (o['zh-TW'] || o.en || o.ja || '') : String(name || '');
+}
+
+let roomStatusCache = null; // { data, expiresAt }
+app.get('/api/monthly/availability', (req, res) => {
+  if (roomStatusCache && Date.now() < roomStatusCache.expiresAt) {
+    res.set('Cache-Control', 'public, max-age=300');
+    return res.json(roomStatusCache.data);
+  }
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const from = localYmd(today);
+  const end = new Date(today); end.setDate(end.getDate() + ROOM_STATUS_DAYS);
+  const to = localYmd(end);
+  const getProp = db.prepare('SELECT id, name, ical_url FROM properties WHERE id = ?');
+  const getCover = db.prepare('SELECT url FROM property_images WHERE propertyId = ? ORDER BY isCover DESC, sortOrder ASC LIMIT 1');
+  const getCache = db.prepare('SELECT blocked_dates, fetched_at FROM ical_cache WHERE property_id = ?');
+  const rooms = [];
+  for (const it of getMonthlyItems()) {
+    const p = getProp.get(it.propertyId);
+    if (!p) continue;
+    const cache = p.ical_url ? getCache.get(p.id) : null;
+    const blocked = cache ? safeParseJSON(cache.blocked_dates, []).filter(d => d >= from && d <= to).sort() : [];
+    const cover = getCover.get(p.id);
+    rooms.push({
+      id: p.id,
+      name: safeParseJSON(p.name, p.name),
+      cover: cover ? cover.url : '',
+      price: it.price,
+      note: it.note || '',
+      blocked,
+      noCalendar: !cache,
+      fetchedAt: cache ? cache.fetched_at : null
+    });
+  }
+  const data = { from, to, rooms, generatedAt: Date.now() };
+  roomStatusCache = { data, expiresAt: Date.now() + AVAIL_CACHE_TTL_MS };
+  res.set('Cache-Control', 'public, max-age=300');
+  res.json(data);
+});
+
+app.post('/api/room-inquiries', rentalRequestLimiter, (req, res) => {
+  const b = req.body || {};
+  if (b.website) return res.json({ success: true }); // honeypot
+  const str = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+
+  const propertyId = str(b.propertyId, 100);
+  const item = getMonthlyItems().find(it => it.propertyId === propertyId);
+  const prop = item && db.prepare('SELECT id, name, ical_url FROM properties WHERE id = ?').get(propertyId);
+  if (!prop) return res.status(400).json({ error: 'invalid room' });
+
+  const checkin = str(b.checkin, 10), checkout = str(b.checkout, 10);
+  if (!dateRe.test(checkin) || !dateRe.test(checkout) || !(checkin < checkout)) return res.status(400).json({ error: 'invalid dates' });
+  const today = localYmd(new Date());
+  if (checkin < today) return res.status(400).json({ error: 'checkin is in the past' });
+  // Nights [checkin, checkout) must all be free in the iCal cache
+  const nights = [];
+  const cur = new Date(checkin + 'T00:00:00'), last = new Date(checkout + 'T00:00:00');
+  while (cur < last && nights.length <= 400) { nights.push(localYmd(cur)); cur.setDate(cur.getDate() + 1); }
+  if (nights.length > 400) return res.status(400).json({ error: 'stay too long' });
+  const cache = prop.ical_url ? db.prepare('SELECT blocked_dates FROM ical_cache WHERE property_id = ?').get(prop.id) : null;
+  if (cache) {
+    const blocked = new Set(safeParseJSON(cache.blocked_dates, []));
+    if (nights.some(d => blocked.has(d))) return res.status(409).json({ error: 'dates not available' });
+  }
+
+  const guests = Math.round(Number(b.guests));
+  if (!(guests >= 1 && guests <= 20)) return res.status(400).json({ error: 'invalid guests' });
+  const name = str(b.name, 100);
+  const email = str(b.email, 200);
+  if (!name) return res.status(400).json({ error: 'name is required' });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'invalid email' });
+  const lang = ['zh-TW', 'ja', 'en'].includes(b.lang) ? b.lang : 'zh-TW';
+  const data = {
+    propertyId, roomName: zhName(prop.name), checkin, checkout, nights: nights.length, guests,
+    name, contact: str(b.contact, 100), note: str(b.note, 1000), price: item.price
+  };
+
+  const info = db.prepare('INSERT INTO room_inquiries (data, email, lang) VALUES (?, ?, ?)').run(JSON.stringify(data), email, lang);
+  const id = info.lastInsertRowid;
+  const fields = [
+    ['房間', `${data.roomName}（${propertyId}）`],
+    ['入住', checkin],
+    ['退房', checkout],
+    ['晚數', `${data.nights} 晚`],
+    ['人數', `${guests} 人`],
+    ['參考月租', item.price ? `¥${Number(item.price).toLocaleString('en-US')} / 月` : '（未設定）'],
+    ['姓名', name],
+    ['Email', email],
+    ['其他聯絡方式', data.contact || '（無）'],
+    ['備註', data.note || '（無）'],
+    ['填寫語言', lang]
+  ];
+  postToMailWebhook({
+    secret: RENTAL_REQUEST_WEBHOOK_SECRET,
+    subject: `【房間檔期詢問】#${id} ${data.roomName} ${checkin}→${checkout}`,
+    body: fields.map(([k, v]) => `${k}：${v}`).join('\n') + `\n\n後台查看：${SITE_URL}/admin.html（租屋需求 → 房間檔期詢問 #${id}）`,
+    replyTo: email
+  }, `[room-inquiry] #${id}`);
+  res.json({ success: true });
+});
+
+app.get('/api/room-inquiries', requireAuth, (req, res) => {
+  const rows = db.prepare('SELECT * FROM room_inquiries ORDER BY id DESC').all();
+  res.json(rows.map(r => ({ ...r, data: safeParseJSON(r.data, {}) })));
+});
+
+app.put('/api/room-inquiries/:id', requireAuth, (req, res) => {
+  const status = req.body && req.body.status;
+  if (!['new', 'done'].includes(status)) return res.status(400).json({ error: 'status must be new or done' });
+  const info = db.prepare('UPDATE room_inquiries SET status = ? WHERE id = ?').run(status, req.params.id);
+  if (!info.changes) return res.status(404).json({ error: 'Not found' });
+  res.json({ success: true });
+});
+
+app.delete('/api/room-inquiries/:id', requireAuth, (req, res) => {
+  const info = db.prepare('DELETE FROM room_inquiries WHERE id = ?').run(req.params.id);
   if (!info.changes) return res.status(404).json({ error: 'Not found' });
   res.json({ success: true });
 });

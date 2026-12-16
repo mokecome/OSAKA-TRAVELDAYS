@@ -1246,8 +1246,16 @@
           <h1 class="text-xl font-semibold">租屋需求</h1>
           <span class="text-xs text-text-disabled">客人在 /monthly 填寫的「租屋需求登記」，同時寄送到 max@traveldays.jp 並記錄到 Google 試算表</span>
         </div>
-        <div class="card">
+        <div class="flex gap-2 mb-4 flex-wrap">
+          <button id="rrTabRequests" onclick="switchRequestTab('requests')" class="btn btn-primary">租屋需求 <span id="rrTabRequestsCount"></span></button>
+          <button id="rrTabInquiries" onclick="switchRequestTab('inquiries')" class="btn btn-default">房間檔期詢問 <span id="rrTabInquiriesCount"></span></button>
+        </div>
+        <div class="card" id="rentalRequestCard">
           <div id="rentalRequestList" class="divide-y divide-border-subdued"></div>
+        </div>
+        <div class="card hidden" id="roomInquiryCard">
+          <div class="px-5 py-3 text-xs text-text-disabled">客人在 /monthly「房間狀態」選好房間與日期後，用 Email 送出的詢問（同時寄送到 max@traveldays.jp）。選擇用 LINE 傳送的客人會直接出現在官方 LINE。</div>
+          <div id="roomInquiryList" class="divide-y divide-border-subdued"></div>
         </div>
       </div>
 
@@ -1822,7 +1830,7 @@ function renderCurrentView() {
     case 'homepage': loadHomepageSettings(); break;
     case 'charter': loadCharterSettings(); break;
     case 'monthly': renderMonthlyList(); break;
-    case 'rental-requests': loadRentalRequests(); break;
+    case 'rental-requests': loadRentalRequests(); loadRoomInquiries(); break;
     case 'blog': loadBlogPosts(); break;
     case 'blog-edit': break; // form is populated when opening
     case 'blog-categories': loadBlogCategories(); break;
@@ -2036,15 +2044,107 @@ function rrLabel(name, key) {
   return o ? o[1] : (key || '-');
 }
 
+let roomInquiries = [];
 function updateRentalRequestCount() {
-  document.getElementById('navRentalRequestCount').textContent = rentalRequests.filter(r => r.status === 'new').length;
+  const a = rentalRequests.filter(r => r.status === 'new').length;
+  const b = roomInquiries.filter(r => r.status === 'new').length;
+  document.getElementById('navRentalRequestCount').textContent = a + b;
+  const ta = document.getElementById('rrTabRequestsCount'), tb = document.getElementById('rrTabInquiriesCount');
+  if (ta) ta.textContent = a ? '(' + a + ')' : '';
+  if (tb) tb.textContent = b ? '(' + b + ')' : '';
 }
 
 async function loadRentalRequestCount() {
   try {
-    rentalRequests = await apiGet('/rental-requests') || [];
+    const [a, b] = await Promise.all([apiGet('/rental-requests'), apiGet('/room-inquiries')]);
+    rentalRequests = a || [];
+    roomInquiries = b || [];
     updateRentalRequestCount();
   } catch (err) { /* badge only */ }
+}
+
+// ---- 房間檔期詢問 (from /monthly 房間狀態) ----
+function switchRequestTab(tab) {
+  const inq = tab === 'inquiries';
+  document.getElementById('rentalRequestCard').classList.toggle('hidden', inq);
+  document.getElementById('roomInquiryCard').classList.toggle('hidden', !inq);
+  document.getElementById('rrTabRequests').className = 'btn ' + (inq ? 'btn-default' : 'btn-primary');
+  document.getElementById('rrTabInquiries').className = 'btn ' + (inq ? 'btn-primary' : 'btn-default');
+  if (inq) loadRoomInquiries();
+}
+
+async function loadRoomInquiries() {
+  const list = document.getElementById('roomInquiryList');
+  list.innerHTML = '<div class="p-8 text-center text-text-secondary text-sm">載入中…</div>';
+  try {
+    roomInquiries = await apiGet('/room-inquiries') || [];
+  } catch (err) {
+    list.innerHTML = '<div class="p-8 text-center text-text-secondary text-sm">載入失敗：' + escHtml(err.message) + '</div>';
+    return;
+  }
+  updateRentalRequestCount();
+  renderRoomInquiries();
+}
+
+function renderRoomInquiries() {
+  const list = document.getElementById('roomInquiryList');
+  if (roomInquiries.length === 0) {
+    list.innerHTML = '<div class="p-8 text-center text-text-secondary text-sm">尚無房間檔期詢問</div>';
+    return;
+  }
+  list.innerHTML = roomInquiries.map(r => {
+    const d = r.data || {};
+    const isNew = r.status === 'new';
+    const row = (label, value) => `<div class="flex gap-3 text-sm py-1"><span class="text-text-secondary flex-shrink-0" style="width:7.5rem">${label}</span><span class="min-w-0" style="white-space:pre-wrap;word-break:break-word">${value}</span></div>`;
+    return `
+      <details class="px-5 py-3">
+        <summary class="flex items-center gap-3 cursor-pointer flex-wrap" style="list-style:none">
+          <span class="px-1.5 py-0.5 rounded text-xs ${isNew ? 'bg-amber-100 text-amber-800' : 'bg-surface text-text-secondary'}">${isNew ? '未處理' : '已處理'}</span>
+          <span class="text-sm font-medium">${escHtml(d.roomName || d.propertyId || '-')}</span>
+          <span class="text-xs text-text-secondary">${escHtml(d.checkin || '')} → ${escHtml(d.checkout || '')} · ${d.nights || 0} 晚 · ${d.guests || 0} 人 · ${escHtml(d.name || '')}</span>
+          <span class="ml-auto text-xs text-text-disabled">#${r.id} · ${escHtml(r.createdAt || '')}</span>
+        </summary>
+        <div class="mt-3" style="padding-left:0.25rem">
+          ${row('房間', escHtml((d.roomName || '') + '（' + (d.propertyId || '') + '）'))}
+          ${row('入住 → 退房', escHtml((d.checkin || '') + ' → ' + (d.checkout || '')))}
+          ${row('晚數／人數', escHtml((d.nights || 0) + ' 晚／' + (d.guests || 0) + ' 人'))}
+          ${row('當時參考月租', d.price ? '¥' + Number(d.price).toLocaleString('en-US') + ' / 月' : '（未設定）')}
+          ${row('姓名', escHtml(d.name || ''))}
+          ${row('Email', `<a href="mailto:${escHtml(r.email)}" class="text-link hover:underline">${escHtml(r.email)}</a>`)}
+          ${row('其他聯絡方式', escHtml(d.contact || '（無）'))}
+          ${row('備註', escHtml(d.note || '（無）'))}
+          ${row('填寫語言', escHtml(r.lang || ''))}
+          <div class="flex gap-2 mt-3">
+            <button onclick="setRoomInquiryStatus(${r.id}, '${isNew ? 'done' : 'new'}')" class="btn btn-default">${isNew ? '標記已處理' : '改回未處理'}</button>
+            <button onclick="deleteRoomInquiry(${r.id})" class="btn btn-destructive">刪除</button>
+          </div>
+        </div>
+      </details>`;
+  }).join('');
+}
+
+async function setRoomInquiryStatus(id, status) {
+  try {
+    await apiPut('/room-inquiries/' + id, { status });
+    const r = roomInquiries.find(x => x.id === id);
+    if (r) r.status = status;
+    updateRentalRequestCount();
+    renderRoomInquiries();
+  } catch (err) {
+    showToast('更新失敗：' + err.message, 'error');
+  }
+}
+
+async function deleteRoomInquiry(id) {
+  if (!confirm('確定刪除這筆房間檔期詢問？此操作無法復原。')) return;
+  try {
+    await apiDelete('/room-inquiries/' + id);
+    roomInquiries = roomInquiries.filter(x => x.id !== id);
+    updateRentalRequestCount();
+    renderRoomInquiries();
+  } catch (err) {
+    showToast('刪除失敗：' + err.message, 'error');
+  }
 }
 
 async function loadRentalRequests() {
@@ -3774,4 +3874,4 @@ async function deleteBlogCategory(id) {
 checkAuth();
 </script>
 </body>
-</html>
+</html>
