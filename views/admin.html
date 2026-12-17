@@ -1744,7 +1744,7 @@ async function loadData() {
     regionMap = new Map(regions.map(r => [r.id, r]));
     properties = regions.flatMap(r => r.properties);
     await loadMonthlyItems();
-    loadRentalRequestCount();
+    if (currentView !== 'rental-requests') loadInboxes(); // that view loads them itself below
     updateCounts();
     renderCurrentView();
   } catch (err) {
@@ -1830,7 +1830,7 @@ function renderCurrentView() {
     case 'homepage': loadHomepageSettings(); break;
     case 'charter': loadCharterSettings(); break;
     case 'monthly': renderMonthlyList(); break;
-    case 'rental-requests': loadRentalRequests(); loadRoomInquiries(); break;
+    case 'rental-requests': loadInboxes(); break;
     case 'blog': loadBlogPosts(); break;
     case 'blog-edit': break; // form is populated when opening
     case 'blog-categories': loadBlogCategories(); break;
@@ -1951,9 +1951,7 @@ async function loadTrash() {
 async function restoreTrash(id) {
   try {
     await apiPost('/trash/' + encodeURIComponent(id) + '/restore', {});
-    await loadData();
-    renderPropertyList();
-    await loadTrash();
+    await loadData(); // re-renders the property list and trash
     showToast('已復原房源', 'success');
   } catch (err) {
     showToast('復原失敗：' + err.message, 'error');
@@ -2036,188 +2034,135 @@ async function saveMonthly() {
   }
 }
 
-// ==================== RENTAL REQUESTS ====================
-let rentalRequests = [];
-
+// ==================== RENTAL REQUESTS + 房間檔期詢問 ====================
 function rrLabel(name, key) {
   const o = (RENTAL_REQUEST_OPTIONS[name] || []).find(x => x[0] === key);
   return o ? o[1] : (key || '-');
 }
 
-let roomInquiries = [];
+const inboxRow = (label, value) => `<div class="flex gap-3 text-sm py-1"><span class="text-text-secondary flex-shrink-0" style="width:7.5rem">${label}</span><span class="min-w-0" style="white-space:pre-wrap;word-break:break-word">${value}</span></div>`;
+const inboxEmail = r => `<a href="mailto:${escHtml(r.email)}" class="text-link hover:underline">${escHtml(r.email)}</a>`;
+
+// The two admin inboxes share list / status / delete; only the fields differ.
+const INBOXES = {
+  requests: {
+    api: '/rental-requests', listId: 'rentalRequestList', countId: 'rrTabRequestsCount', noun: '租屋需求', items: [],
+    title: d => d.area || '-',
+    sub: d => [rrLabel('budget', d.budget), rrLabel('layout', d.layout), rrLabel('moveIn', d.moveIn)].join(' · '),
+    rows: (d, r) => [
+      ['您要找什麼', escHtml(rrLabel('lookingFor', d.lookingFor))],
+      ['希望居住的地區', escHtml(d.area || '-')],
+      ['每月租金預算', escHtml(rrLabel('budget', d.budget))],
+      ['希望的房屋格局', escHtml(rrLabel('layout', d.layout))],
+      ['預計入住時間', escHtml(rrLabel('moveIn', d.moveIn))],
+      ['預計入住人數', escHtml(rrLabel('people', d.people))],
+      ['希望具備的設備', escHtml((d.features || []).map(f => rrLabel('features', f)).join('、') || '（未選）')],
+      ['其他希望條件', escHtml(d.other || '（無）')],
+      ['希望聯絡方式', escHtml(rrLabel('contactVia', d.contactVia)) + (d.contactId ? '（' + escHtml(d.contactId) + '）' : '')],
+      ['Email', inboxEmail(r)],
+    ]
+  },
+  inquiries: {
+    api: '/room-inquiries', listId: 'roomInquiryList', countId: 'rrTabInquiriesCount', noun: '房間檔期詢問', items: [],
+    title: d => d.roomName || d.propertyId || '-',
+    sub: d => `${d.checkin || ''} → ${d.checkout || ''} · ${d.nights || 0} 晚 · ${d.guests || 0} 人 · ${d.name || ''}`,
+    rows: (d, r) => [
+      ['房間', escHtml((d.roomName || '') + '（' + (d.propertyId || '') + '）')],
+      ['入住 → 退房', escHtml((d.checkin || '') + ' → ' + (d.checkout || ''))],
+      ['晚數／人數', escHtml((d.nights || 0) + ' 晚／' + (d.guests || 0) + ' 人')],
+      ['當時參考月租', d.price ? '¥' + Number(d.price).toLocaleString('en-US') + ' / 月' : '（未設定）'],
+      ['姓名', escHtml(d.name || '')],
+      ['Email', inboxEmail(r)],
+      ['其他聯絡方式', escHtml(d.contact || '（無）')],
+      ['備註', escHtml(d.note || '（無）')],
+    ]
+  }
+};
+
 function updateRentalRequestCount() {
-  const a = rentalRequests.filter(r => r.status === 'new').length;
-  const b = roomInquiries.filter(r => r.status === 'new').length;
-  document.getElementById('navRentalRequestCount').textContent = a + b;
-  const ta = document.getElementById('rrTabRequestsCount'), tb = document.getElementById('rrTabInquiriesCount');
-  if (ta) ta.textContent = a ? '(' + a + ')' : '';
-  if (tb) tb.textContent = b ? '(' + b + ')' : '';
+  let total = 0;
+  for (const box of Object.values(INBOXES)) {
+    const n = box.items.filter(r => r.status === 'new').length;
+    total += n;
+    document.getElementById(box.countId).textContent = n ? '(' + n + ')' : '';
+  }
+  document.getElementById('navRentalRequestCount').textContent = total;
 }
 
-async function loadRentalRequestCount() {
+// Fetch both inboxes once; refresh the badge, and the lists when they are on screen.
+async function loadInboxes() {
+  const onView = currentView === 'rental-requests';
+  const setLists = html => Object.values(INBOXES).forEach(b => { document.getElementById(b.listId).innerHTML = html; });
+  if (onView) setLists('<div class="p-8 text-center text-text-secondary text-sm">載入中…</div>');
   try {
-    const [a, b] = await Promise.all([apiGet('/rental-requests'), apiGet('/room-inquiries')]);
-    rentalRequests = a || [];
-    roomInquiries = b || [];
-    updateRentalRequestCount();
-  } catch (err) { /* badge only */ }
+    await Promise.all(Object.values(INBOXES).map(async b => { b.items = await apiGet(b.api) || []; }));
+  } catch (err) {
+    if (onView) setLists('<div class="p-8 text-center text-text-secondary text-sm">載入失敗：' + escHtml(err.message) + '</div>');
+    return;
+  }
+  updateRentalRequestCount();
+  if (onView) Object.keys(INBOXES).forEach(renderInbox);
 }
 
-// ---- 房間檔期詢問 (from /monthly 房間狀態) ----
 function switchRequestTab(tab) {
   const inq = tab === 'inquiries';
   document.getElementById('rentalRequestCard').classList.toggle('hidden', inq);
   document.getElementById('roomInquiryCard').classList.toggle('hidden', !inq);
   document.getElementById('rrTabRequests').className = 'btn ' + (inq ? 'btn-default' : 'btn-primary');
   document.getElementById('rrTabInquiries').className = 'btn ' + (inq ? 'btn-primary' : 'btn-default');
-  if (inq) loadRoomInquiries();
 }
 
-async function loadRoomInquiries() {
-  const list = document.getElementById('roomInquiryList');
-  list.innerHTML = '<div class="p-8 text-center text-text-secondary text-sm">載入中…</div>';
-  try {
-    roomInquiries = await apiGet('/room-inquiries') || [];
-  } catch (err) {
-    list.innerHTML = '<div class="p-8 text-center text-text-secondary text-sm">載入失敗：' + escHtml(err.message) + '</div>';
+function renderInbox(kind) {
+  const box = INBOXES[kind];
+  const list = document.getElementById(box.listId);
+  if (box.items.length === 0) {
+    list.innerHTML = `<div class="p-8 text-center text-text-secondary text-sm">尚無${box.noun}</div>`;
     return;
   }
-  updateRentalRequestCount();
-  renderRoomInquiries();
-}
-
-function renderRoomInquiries() {
-  const list = document.getElementById('roomInquiryList');
-  if (roomInquiries.length === 0) {
-    list.innerHTML = '<div class="p-8 text-center text-text-secondary text-sm">尚無房間檔期詢問</div>';
-    return;
-  }
-  list.innerHTML = roomInquiries.map(r => {
+  list.innerHTML = box.items.map(r => {
     const d = r.data || {};
     const isNew = r.status === 'new';
-    const row = (label, value) => `<div class="flex gap-3 text-sm py-1"><span class="text-text-secondary flex-shrink-0" style="width:7.5rem">${label}</span><span class="min-w-0" style="white-space:pre-wrap;word-break:break-word">${value}</span></div>`;
+    const rows = box.rows(d, r).concat([['填寫語言', escHtml(r.lang || '')]]);
     return `
       <details class="px-5 py-3">
         <summary class="flex items-center gap-3 cursor-pointer flex-wrap" style="list-style:none">
           <span class="px-1.5 py-0.5 rounded text-xs ${isNew ? 'bg-amber-100 text-amber-800' : 'bg-surface text-text-secondary'}">${isNew ? '未處理' : '已處理'}</span>
-          <span class="text-sm font-medium">${escHtml(d.roomName || d.propertyId || '-')}</span>
-          <span class="text-xs text-text-secondary">${escHtml(d.checkin || '')} → ${escHtml(d.checkout || '')} · ${d.nights || 0} 晚 · ${d.guests || 0} 人 · ${escHtml(d.name || '')}</span>
+          <span class="text-sm font-medium">${escHtml(box.title(d))}</span>
+          <span class="text-xs text-text-secondary">${escHtml(box.sub(d))}</span>
           <span class="ml-auto text-xs text-text-disabled">#${r.id} · ${escHtml(r.createdAt || '')}</span>
         </summary>
         <div class="mt-3" style="padding-left:0.25rem">
-          ${row('房間', escHtml((d.roomName || '') + '（' + (d.propertyId || '') + '）'))}
-          ${row('入住 → 退房', escHtml((d.checkin || '') + ' → ' + (d.checkout || '')))}
-          ${row('晚數／人數', escHtml((d.nights || 0) + ' 晚／' + (d.guests || 0) + ' 人'))}
-          ${row('當時參考月租', d.price ? '¥' + Number(d.price).toLocaleString('en-US') + ' / 月' : '（未設定）')}
-          ${row('姓名', escHtml(d.name || ''))}
-          ${row('Email', `<a href="mailto:${escHtml(r.email)}" class="text-link hover:underline">${escHtml(r.email)}</a>`)}
-          ${row('其他聯絡方式', escHtml(d.contact || '（無）'))}
-          ${row('備註', escHtml(d.note || '（無）'))}
-          ${row('填寫語言', escHtml(r.lang || ''))}
+          ${rows.map(([label, value]) => inboxRow(label, value)).join('')}
           <div class="flex gap-2 mt-3">
-            <button onclick="setRoomInquiryStatus(${r.id}, '${isNew ? 'done' : 'new'}')" class="btn btn-default">${isNew ? '標記已處理' : '改回未處理'}</button>
-            <button onclick="deleteRoomInquiry(${r.id})" class="btn btn-destructive">刪除</button>
+            <button onclick="setInboxStatus('${kind}', ${r.id}, '${isNew ? 'done' : 'new'}')" class="btn btn-default">${isNew ? '標記已處理' : '改回未處理'}</button>
+            <button onclick="deleteInboxItem('${kind}', ${r.id})" class="btn btn-destructive">刪除</button>
           </div>
         </div>
       </details>`;
   }).join('');
 }
 
-async function setRoomInquiryStatus(id, status) {
+async function setInboxStatus(kind, id, status) {
+  const box = INBOXES[kind];
   try {
-    await apiPut('/room-inquiries/' + id, { status });
-    const r = roomInquiries.find(x => x.id === id);
+    await apiPut(box.api + '/' + id, { status });
+    const r = box.items.find(x => x.id === id);
     if (r) r.status = status;
     updateRentalRequestCount();
-    renderRoomInquiries();
+    renderInbox(kind);
   } catch (err) {
     showToast('更新失敗：' + err.message, 'error');
   }
 }
 
-async function deleteRoomInquiry(id) {
-  if (!confirm('確定刪除這筆房間檔期詢問？此操作無法復原。')) return;
+async function deleteInboxItem(kind, id) {
+  const box = INBOXES[kind];
+  if (!confirm(`確定刪除這筆${box.noun}？此操作無法復原。`)) return;
   try {
-    await apiDelete('/room-inquiries/' + id);
-    roomInquiries = roomInquiries.filter(x => x.id !== id);
+    await apiDelete(box.api + '/' + id);
+    box.items = box.items.filter(x => x.id !== id);
     updateRentalRequestCount();
-    renderRoomInquiries();
-  } catch (err) {
-    showToast('刪除失敗：' + err.message, 'error');
-  }
-}
-
-async function loadRentalRequests() {
-  const list = document.getElementById('rentalRequestList');
-  list.innerHTML = '<div class="p-8 text-center text-text-secondary text-sm">載入中…</div>';
-  try {
-    rentalRequests = await apiGet('/rental-requests') || [];
-  } catch (err) {
-    list.innerHTML = '<div class="p-8 text-center text-text-secondary text-sm">載入失敗：' + escHtml(err.message) + '</div>';
-    return;
-  }
-  updateRentalRequestCount();
-  renderRentalRequests();
-}
-
-function renderRentalRequests() {
-  const list = document.getElementById('rentalRequestList');
-  if (rentalRequests.length === 0) {
-    list.innerHTML = '<div class="p-8 text-center text-text-secondary text-sm">尚無租屋需求</div>';
-    return;
-  }
-  list.innerHTML = rentalRequests.map(r => {
-    const d = r.data || {};
-    const isNew = r.status === 'new';
-    const row = (label, value) => `<div class="flex gap-3 text-sm py-1"><span class="text-text-secondary flex-shrink-0" style="width:7.5rem">${label}</span><span class="min-w-0" style="white-space:pre-wrap;word-break:break-word">${value}</span></div>`;
-    return `
-      <details class="px-5 py-3">
-        <summary class="flex items-center gap-3 cursor-pointer flex-wrap" style="list-style:none">
-          <span class="px-1.5 py-0.5 rounded text-xs ${isNew ? 'bg-amber-100 text-amber-800' : 'bg-surface text-text-secondary'}">${isNew ? '未處理' : '已處理'}</span>
-          <span class="text-sm font-medium">${escHtml(d.area || '-')}</span>
-          <span class="text-xs text-text-secondary">${escHtml(rrLabel('budget', d.budget))} · ${escHtml(rrLabel('layout', d.layout))} · ${escHtml(rrLabel('moveIn', d.moveIn))}</span>
-          <span class="ml-auto text-xs text-text-disabled">#${r.id} · ${escHtml(r.createdAt || '')}</span>
-        </summary>
-        <div class="mt-3" style="padding-left:0.25rem">
-          ${row('您要找什麼', escHtml(rrLabel('lookingFor', d.lookingFor)))}
-          ${row('希望居住的地區', escHtml(d.area || '-'))}
-          ${row('每月租金預算', escHtml(rrLabel('budget', d.budget)))}
-          ${row('希望的房屋格局', escHtml(rrLabel('layout', d.layout)))}
-          ${row('預計入住時間', escHtml(rrLabel('moveIn', d.moveIn)))}
-          ${row('預計入住人數', escHtml(rrLabel('people', d.people)))}
-          ${row('希望具備的設備', escHtml((d.features || []).map(f => rrLabel('features', f)).join('、') || '（未選）'))}
-          ${row('其他希望條件', escHtml(d.other || '（無）'))}
-          ${row('希望聯絡方式', escHtml(rrLabel('contactVia', d.contactVia)) + (d.contactId ? '（' + escHtml(d.contactId) + '）' : ''))}
-          ${row('Email', `<a href="mailto:${escHtml(r.email)}" class="text-link hover:underline">${escHtml(r.email)}</a>`)}
-          ${row('填寫語言', escHtml(r.lang || ''))}
-          <div class="flex gap-2 mt-3">
-            <button onclick="setRentalRequestStatus(${r.id}, '${isNew ? 'done' : 'new'}')" class="btn btn-default">${isNew ? '標記已處理' : '改回未處理'}</button>
-            <button onclick="deleteRentalRequest(${r.id})" class="btn btn-destructive">刪除</button>
-          </div>
-        </div>
-      </details>`;
-  }).join('');
-}
-
-async function setRentalRequestStatus(id, status) {
-  try {
-    await apiPut('/rental-requests/' + id, { status });
-    const r = rentalRequests.find(x => x.id === id);
-    if (r) r.status = status;
-    updateRentalRequestCount();
-    renderRentalRequests();
-  } catch (err) {
-    showToast('更新失敗：' + err.message, 'error');
-  }
-}
-
-async function deleteRentalRequest(id) {
-  if (!confirm('確定刪除這筆租屋需求？此操作無法復原。')) return;
-  try {
-    await apiDelete('/rental-requests/' + id);
-    rentalRequests = rentalRequests.filter(x => x.id !== id);
-    updateRentalRequestCount();
-    renderRentalRequests();
+    renderInbox(kind);
     showToast('已刪除', 'success');
   } catch (err) {
     showToast('刪除失敗：' + err.message, 'error');

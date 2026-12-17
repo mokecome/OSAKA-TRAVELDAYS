@@ -1032,14 +1032,9 @@ app.get('/rooms/:id.html', (req, res) => {
   // Monthly-stay mode (?monthly=1, linked from /monthly): only when this room is
   // in the admin's monthly.items list. Swaps the booking box for the admin-set
   // monthly price + LINE/WhatsApp contact — no Airbnb anywhere in this flow.
-  let monthlyItem = null;
-  if (req.query.monthly) {
-    try {
-      const row = db.prepare("SELECT value FROM site_settings WHERE key = 'monthly.items'").get();
-      const items = row ? JSON.parse(row.value) : [];
-      monthlyItem = (Array.isArray(items) && items.find(it => it.propertyId === propertyId)) || null;
-    } catch (e) {}
-  }
+  const monthlyItem = req.query.monthly
+    ? getMonthlyItems().find(it => it.propertyId === propertyId) || null
+    : null;
   // Inject mobile booking bar (SSR — no JS dependency)
   {
     const trackUrl = p.airbnbUrl ? p.airbnbUrl + (p.airbnbUrl.includes('?') ? '&' : '?') + 'utm_source=osaka-traveldays&utm_medium=website&utm_campaign=room-page' : '';
@@ -2209,10 +2204,6 @@ const rentalRequestLimiter = rateLimit({
 const RENTAL_REQUEST_WEBHOOK_URL = process.env.RENTAL_REQUEST_WEBHOOK_URL || '';
 const RENTAL_REQUEST_WEBHOOK_SECRET = process.env.RENTAL_REQUEST_WEBHOOK_SECRET || '';
 async function notifyRentalRequest(id, data, email, lang) {
-  if (!RENTAL_REQUEST_WEBHOOK_URL) {
-    console.log(`[rental-request] #${id} saved; RENTAL_REQUEST_WEBHOOK_URL not set, no email sent`);
-    return;
-  }
   const label = (name, key) => { const o = RENTAL_OPTS[name].find(x => x[0] === key); return o ? o[1] : key; };
   const fields = [
     ['您要找什麼', label('lookingFor', data.lookingFor)],
@@ -2237,6 +2228,11 @@ async function notifyRentalRequest(id, data, email, lang) {
   };
   await postToMailWebhook(payload, `[rental-request] #${id}`);
 }
+
+// Shared input helpers for the public forms (租屋需求登記, 房間檔期詢問)
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const clip = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
+const pickLang = l => (['zh-TW', 'ja', 'en'].includes(l) ? l : 'zh-TW');
 
 // POST one payload ({secret, subject, body, replyTo, header?, row?}) to the Apps
 // Script mail webhook. Best-effort: failures are only logged. Without header/row
@@ -2266,7 +2262,7 @@ app.post('/api/rental-requests', rentalRequestLimiter, (req, res) => {
   // Honeypot: real visitors never see this field — pretend success, store nothing
   if (b.website) return res.json({ success: true });
 
-  const str = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
+  const str = clip;
   const data = {};
   for (const name of RENTAL_SINGLE) {
     const v = str(b[name], 40);
@@ -2280,33 +2276,36 @@ app.post('/api/rental-requests', rentalRequestLimiter, (req, res) => {
   data.contactId = str(b.contactId, 100);
   const email = str(b.email, 200);
   if (!data.area) return res.status(400).json({ error: 'area is required' });
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'invalid email' });
+  if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'invalid email' });
   if (data.contactVia !== 'email' && !data.contactId) return res.status(400).json({ error: 'contactId is required' });
-  const lang = ['zh-TW', 'ja', 'en'].includes(b.lang) ? b.lang : 'zh-TW';
+  const lang = pickLang(b.lang);
 
   const info = db.prepare('INSERT INTO rental_requests (data, email, lang) VALUES (?, ?, ?)').run(JSON.stringify(data), email, lang);
   notifyRentalRequest(info.lastInsertRowid, data, email, lang);
   res.json({ success: true });
 });
 
-app.get('/api/rental-requests', requireAuth, (req, res) => {
-  const rows = db.prepare('SELECT * FROM rental_requests ORDER BY id DESC').all();
-  res.json(rows.map(r => ({ ...r, data: safeParseJSON(r.data, {}) })));
-});
-
-app.put('/api/rental-requests/:id', requireAuth, (req, res) => {
-  const status = req.body && req.body.status;
-  if (!['new', 'done'].includes(status)) return res.status(400).json({ error: 'status must be new or done' });
-  const info = db.prepare('UPDATE rental_requests SET status = ? WHERE id = ?').run(status, req.params.id);
-  if (!info.changes) return res.status(404).json({ error: 'Not found' });
-  res.json({ success: true });
-});
-
-app.delete('/api/rental-requests/:id', requireAuth, (req, res) => {
-  const info = db.prepare('DELETE FROM rental_requests WHERE id = ?').run(req.params.id);
-  if (!info.changes) return res.status(404).json({ error: 'Not found' });
-  res.json({ success: true });
-});
+// Admin inbox routes (list / mark done / delete) for a table shaped like
+// rental_requests: id, data (JSON), email, lang, status, createdAt.
+function registerInboxRoutes(apiPath, table) {
+  app.get(`/api/${apiPath}`, requireAuth, (req, res) => {
+    const rows = db.prepare(`SELECT * FROM ${table} ORDER BY id DESC`).all();
+    res.json(rows.map(r => ({ ...r, data: safeParseJSON(r.data, {}) })));
+  });
+  app.put(`/api/${apiPath}/:id`, requireAuth, (req, res) => {
+    const status = req.body && req.body.status;
+    if (!['new', 'done'].includes(status)) return res.status(400).json({ error: 'status must be new or done' });
+    const info = db.prepare(`UPDATE ${table} SET status = ? WHERE id = ?`).run(status, req.params.id);
+    if (!info.changes) return res.status(404).json({ error: 'Not found' });
+    res.json({ success: true });
+  });
+  app.delete(`/api/${apiPath}/:id`, requireAuth, (req, res) => {
+    const info = db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(req.params.id);
+    if (!info.changes) return res.status(404).json({ error: 'Not found' });
+    res.json({ success: true });
+  });
+}
+registerInboxRoutes('rental-requests', 'rental_requests');
 
 // ==================== ROOM STATUS (/monthly 房間狀態) ====================
 // Public calendar of the admin's monthly.items rooms (booked nights from the
@@ -2330,10 +2329,6 @@ function getMonthlyItems() {
     return Array.isArray(items) ? items : [];
   } catch (e) { return []; }
 }
-function zhName(name) {
-  const o = safeParseJSON(name, null);
-  return (o && typeof o === 'object') ? (o['zh-TW'] || o.en || o.ja || '') : String(name || '');
-}
 
 let roomStatusCache = null; // { data, expiresAt }
 app.get('/api/monthly/availability', (req, res) => {
@@ -2346,27 +2341,24 @@ app.get('/api/monthly/availability', (req, res) => {
   const end = new Date(today); end.setDate(end.getDate() + ROOM_STATUS_DAYS);
   const to = localYmd(end);
   const getProp = db.prepare('SELECT id, name, ical_url FROM properties WHERE id = ?');
-  const getCover = db.prepare('SELECT url FROM property_images WHERE propertyId = ? ORDER BY isCover DESC, sortOrder ASC LIMIT 1');
   const getCache = db.prepare('SELECT blocked_dates, fetched_at FROM ical_cache WHERE property_id = ?');
   const rooms = [];
   for (const it of getMonthlyItems()) {
-    const p = getProp.get(it.propertyId);
+    const p = getPropertyWithImages(getProp.get(it.propertyId));
     if (!p) continue;
     const cache = p.ical_url ? getCache.get(p.id) : null;
-    const blocked = cache ? safeParseJSON(cache.blocked_dates, []).filter(d => d >= from && d <= to).sort() : [];
-    const cover = getCover.get(p.id);
+    const cover = p.images.find(i => i.isCover) || p.images[0];
     rooms.push({
       id: p.id,
       name: safeParseJSON(p.name, p.name),
       cover: cover ? cover.url : '',
       price: it.price,
-      note: it.note || '',
-      blocked,
+      blocked: cache ? safeParseJSON(cache.blocked_dates, []).filter(d => d >= from && d <= to).sort() : [],
       noCalendar: !cache,
       fetchedAt: cache ? cache.fetched_at : null
     });
   }
-  const data = { from, to, rooms, generatedAt: Date.now() };
+  const data = { rooms };
   roomStatusCache = { data, expiresAt: Date.now() + AVAIL_CACHE_TTL_MS };
   res.set('Cache-Control', 'public, max-age=300');
   res.json(data);
@@ -2375,7 +2367,7 @@ app.get('/api/monthly/availability', (req, res) => {
 app.post('/api/room-inquiries', rentalRequestLimiter, (req, res) => {
   const b = req.body || {};
   if (b.website) return res.json({ success: true }); // honeypot
-  const str = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
+  const str = clip;
   const dateRe = /^\d{4}-\d{2}-\d{2}$/;
 
   const propertyId = str(b.propertyId, 100);
@@ -2403,10 +2395,10 @@ app.post('/api/room-inquiries', rentalRequestLimiter, (req, res) => {
   const name = str(b.name, 100);
   const email = str(b.email, 200);
   if (!name) return res.status(400).json({ error: 'name is required' });
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'invalid email' });
-  const lang = ['zh-TW', 'ja', 'en'].includes(b.lang) ? b.lang : 'zh-TW';
+  if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'invalid email' });
+  const lang = pickLang(b.lang);
   const data = {
-    propertyId, roomName: zhName(prop.name), checkin, checkout, nights: nights.length, guests,
+    propertyId, roomName: localizeField(prop.name, 'zh-TW'), checkin, checkout, nights: nights.length, guests,
     name, contact: str(b.contact, 100), note: str(b.note, 1000), price: item.price
   };
 
@@ -2433,25 +2425,7 @@ app.post('/api/room-inquiries', rentalRequestLimiter, (req, res) => {
   }, `[room-inquiry] #${id}`);
   res.json({ success: true });
 });
-
-app.get('/api/room-inquiries', requireAuth, (req, res) => {
-  const rows = db.prepare('SELECT * FROM room_inquiries ORDER BY id DESC').all();
-  res.json(rows.map(r => ({ ...r, data: safeParseJSON(r.data, {}) })));
-});
-
-app.put('/api/room-inquiries/:id', requireAuth, (req, res) => {
-  const status = req.body && req.body.status;
-  if (!['new', 'done'].includes(status)) return res.status(400).json({ error: 'status must be new or done' });
-  const info = db.prepare('UPDATE room_inquiries SET status = ? WHERE id = ?').run(status, req.params.id);
-  if (!info.changes) return res.status(404).json({ error: 'Not found' });
-  res.json({ success: true });
-});
-
-app.delete('/api/room-inquiries/:id', requireAuth, (req, res) => {
-  const info = db.prepare('DELETE FROM room_inquiries WHERE id = ?').run(req.params.id);
-  if (!info.changes) return res.status(404).json({ error: 'Not found' });
-  res.json({ success: true });
-});
+registerInboxRoutes('room-inquiries', 'room_inquiries');
 
 // ==================== BLOG ====================
 

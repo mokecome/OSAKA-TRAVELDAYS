@@ -237,7 +237,6 @@
     .rs-form input, .rs-form textarea { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; border: 1px solid #bbf7d0; border-radius: 10px; font-size: 1rem; font-family: inherit; color: #1f2937; }
     .rs-form .rs-btn { width: 100%; margin-top: 4px; }
     .rs-req { color: #dc2626; }
-    .rs-hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
     .rs-foot { display: flex; justify-content: flex-start; margin-top: 18px; }
     .rs-done { text-align: center; padding: 28px 8px; }
     .rs-check { width: 56px; height: 56px; border-radius: 50%; background: #16a34a; color: #fff; font-size: 28px; display: inline-flex; align-items: center; justify-content: center; margin-bottom: 12px; }
@@ -256,7 +255,7 @@
     }
   </style>
   <script src="/js/rental-request-options.js?v=1"></script>
-  <script src="/js/room-status.js?v=1" defer></script>
+  <script src="/js/room-status.js?v=2" defer></script>
 </head>
 <body class="min-h-screen monthly-page">
 
@@ -863,7 +862,6 @@
       }
       // ?status=1 opens 房間狀態 directly (shareable link)
       if (params.get('status') === '1' && window.RoomStatus) {
-        RoomStatus.setLang(lang);
         RoomStatus.open();
         history.replaceState(null, '', location.pathname);
       }

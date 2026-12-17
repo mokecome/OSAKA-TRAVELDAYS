@@ -335,7 +335,7 @@
       '<label>' + esc(T('emailEmail')) + ' <span class="rs-req">*</span><input name="email" type="email" maxlength="200" autocomplete="email" required></label>' +
       '<label>' + esc(T('emailContact')) + '<input name="contact" maxlength="100"></label>' +
       '<label>' + esc(T('emailNote')) + '<textarea name="note" maxlength="1000" rows="3"></textarea></label>' +
-      '<div class="rs-hp" aria-hidden="true"><input name="website" tabindex="-1" autocomplete="off"></div>' +
+      '<div class="rr-hp" aria-hidden="true"><input name="website" tabindex="-1" autocomplete="off"></div>' +
       '<p class="rs-warn rs-form-err" hidden></p>' +
       '<button type="submit" class="rs-btn primary">' + esc(T('emailSend')) + '</button></form>';
   }
@@ -356,12 +356,11 @@
     if (act === 'next') { monthOffset = Math.min(MONTHS_AHEAD, monthOffset + 1); return render(); }
     if (act === 'day') {
       var rid = el.getAttribute('data-room'), day = el.getAttribute('data-day');
-      var r = data.rooms.filter(function (x) { return x.id === rid; })[0];
-      if (!r) return;
       if (rid !== roomId) { roomId = rid; sel = null; }
+      var r = room();
+      if (!r) return;
       var res = pickDay(sel, day, blockedOf(r), todayStr());
       sel = res.sel; hint = res.error || '';
-      if (sel && !sel.ci) sel = null;
       return render();
     }
     if (act === 'next-step') { view = 'result'; emailOpen = false; render(); modal.scrollTop = 0; return; }
