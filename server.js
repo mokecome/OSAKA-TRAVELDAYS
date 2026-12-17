@@ -697,7 +697,7 @@ let ssrCacheMtime = 0; // mtime of index.html when cache was built
 function invalidateSSRCache() {
   ssrCache = null;
   ssrCacheMtime = 0;
-  roomStatusCache = null; // /api/monthly/availability (monthly.items or rooms changed)
+  roomStatusCache.clear(); // /api/monthly/availability + /api/room-status/:id
 }
 
 // ==================== HELPERS ====================
@@ -2330,38 +2330,54 @@ function getMonthlyItems() {
   } catch (e) { return []; }
 }
 
-let roomStatusCache = null; // { data, expiresAt }
-app.get('/api/monthly/availability', (req, res) => {
-  if (roomStatusCache && Date.now() < roomStatusCache.expiresAt) {
-    res.set('Cache-Control', 'public, max-age=300');
-    return res.json(roomStatusCache.data);
-  }
+// One room's calendar for the 房間狀態 modal. price is the admin monthly price,
+// or null when the room is not in monthly.items (nightly room pages).
+function roomStatusEntry(prop, monthlyItem) {
+  const p = getPropertyWithImages(prop);
+  if (!p) return null;
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const from = localYmd(today);
   const end = new Date(today); end.setDate(end.getDate() + ROOM_STATUS_DAYS);
   const to = localYmd(end);
-  const getProp = db.prepare('SELECT id, name, ical_url FROM properties WHERE id = ?');
-  const getCache = db.prepare('SELECT blocked_dates, fetched_at FROM ical_cache WHERE property_id = ?');
-  const rooms = [];
-  for (const it of getMonthlyItems()) {
-    const p = getPropertyWithImages(getProp.get(it.propertyId));
-    if (!p) continue;
-    const cache = p.ical_url ? getCache.get(p.id) : null;
-    const cover = p.images.find(i => i.isCover) || p.images[0];
-    rooms.push({
-      id: p.id,
-      name: safeParseJSON(p.name, p.name),
-      cover: cover ? cover.url : '',
-      price: it.price,
-      blocked: cache ? safeParseJSON(cache.blocked_dates, []).filter(d => d >= from && d <= to).sort() : [],
-      noCalendar: !cache,
-      fetchedAt: cache ? cache.fetched_at : null
-    });
+  const cache = p.ical_url ? db.prepare('SELECT blocked_dates, fetched_at FROM ical_cache WHERE property_id = ?').get(p.id) : null;
+  const cover = p.images.find(i => i.isCover) || p.images[0];
+  return {
+    id: p.id,
+    name: safeParseJSON(p.name, p.name),
+    cover: cover ? cover.url : '',
+    price: monthlyItem ? monthlyItem.price : null,
+    blocked: cache ? safeParseJSON(cache.blocked_dates, []).filter(d => d >= from && d <= to).sort() : [],
+    noCalendar: !cache,
+    fetchedAt: cache ? cache.fetched_at : null
+  };
+}
+
+const getRoomStatusProp = db.prepare('SELECT id, name, ical_url FROM properties WHERE id = ?');
+const roomStatusCache = new Map(); // key -> { data, expiresAt }
+function sendRoomStatus(res, key, build) {
+  let hit = roomStatusCache.get(key);
+  if (!hit || Date.now() >= hit.expiresAt) {
+    const data = build();
+    if (!data) return res.status(404).json({ error: 'Not found' });
+    hit = { data, expiresAt: Date.now() + AVAIL_CACHE_TTL_MS };
+    roomStatusCache.set(key, hit);
   }
-  const data = { rooms };
-  roomStatusCache = { data, expiresAt: Date.now() + AVAIL_CACHE_TTL_MS };
   res.set('Cache-Control', 'public, max-age=300');
-  res.json(data);
+  res.json(hit.data);
+}
+
+// All monthly rooms (/monthly hero 房間狀態)
+app.get('/api/monthly/availability', (req, res) => sendRoomStatus(res, 'monthly', () => ({
+  rooms: getMonthlyItems().map(it => roomStatusEntry(getRoomStatusProp.get(it.propertyId), it)).filter(Boolean)
+})));
+
+// A single room (room pages, monthly or nightly)
+app.get('/api/room-status/:id', (req, res) => {
+  const id = String(req.params.id).slice(0, 100);
+  sendRoomStatus(res, 'room:' + id, () => {
+    const entry = roomStatusEntry(getRoomStatusProp.get(id), getMonthlyItems().find(it => it.propertyId === id));
+    return entry && { rooms: [entry] };
+  });
 });
 
 app.post('/api/room-inquiries', rentalRequestLimiter, (req, res) => {
@@ -2371,8 +2387,8 @@ app.post('/api/room-inquiries', rentalRequestLimiter, (req, res) => {
   const dateRe = /^\d{4}-\d{2}-\d{2}$/;
 
   const propertyId = str(b.propertyId, 100);
-  const item = getMonthlyItems().find(it => it.propertyId === propertyId);
-  const prop = item && db.prepare('SELECT id, name, ical_url FROM properties WHERE id = ?').get(propertyId);
+  const item = getMonthlyItems().find(it => it.propertyId === propertyId); // only for the reference price
+  const prop = getRoomStatusProp.get(propertyId);
   if (!prop) return res.status(400).json({ error: 'invalid room' });
 
   const checkin = str(b.checkin, 10), checkout = str(b.checkout, 10);
@@ -2399,7 +2415,7 @@ app.post('/api/room-inquiries', rentalRequestLimiter, (req, res) => {
   const lang = pickLang(b.lang);
   const data = {
     propertyId, roomName: localizeField(prop.name, 'zh-TW'), checkin, checkout, nights: nights.length, guests,
-    name, contact: str(b.contact, 100), note: str(b.note, 1000), price: item.price
+    name, contact: str(b.contact, 100), note: str(b.note, 1000), price: item ? item.price : null
   };
 
   const info = db.prepare('INSERT INTO room_inquiries (data, email, lang) VALUES (?, ?, ?)').run(JSON.stringify(data), email, lang);
@@ -2410,7 +2426,7 @@ app.post('/api/room-inquiries', rentalRequestLimiter, (req, res) => {
     ['退房', checkout],
     ['晚數', `${data.nights} 晚`],
     ['人數', `${guests} 人`],
-    ['參考月租', item.price ? `¥${Number(item.price).toLocaleString('en-US')} / 月` : '（未設定）'],
+    ['參考月租', data.price ? `¥${Number(data.price).toLocaleString('en-US')} / 月` : '（非月租房源）'],
     ['姓名', name],
     ['Email', email],
     ['其他聯絡方式', data.contact || '（無）'],

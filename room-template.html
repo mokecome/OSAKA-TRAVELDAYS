@@ -475,6 +475,8 @@
     }
   </style>
   <script src="/js/monthly-features.js?v=1"></script>
+  <link rel="stylesheet" href="/css/room-status.css?v=1">
+  <script src="/js/room-status.js?v=3" defer></script>
 </head>
 <body>
   <!-- Header -->
@@ -567,6 +569,27 @@
       return localStorage.getItem('lang') || 'zh-TW';
     }
 
+    // 房間狀態 for this one room (js/room-status.js, loaded with defer)
+    function openRoomStatus(checkin) {
+      if (!window.RoomStatus || !window.__PROPERTY_DATA) return;
+      RoomStatus.setLang(getCurrentLang());
+      RoomStatus.open({ roomId: window.__PROPERTY_DATA.id, checkin: checkin || null });
+    }
+    window.openRoomStatus = openRoomStatus;
+    // Free days on the nightly calendar open it with that day as check-in
+    document.addEventListener('click', function (e) {
+      var cell = e.target.closest && e.target.closest('[data-rs-day]');
+      if (cell) openRoomStatus(cell.getAttribute('data-rs-day'));
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' || !e.target.getAttribute || !e.target.getAttribute('data-rs-day')) return;
+      openRoomStatus(e.target.getAttribute('data-rs-day'));
+    });
+    function roomStatusAskBtn(lang) {
+      return '<button type="button" onclick="openRoomStatus()" class="booking-primary" data-gtag-label="room_status_room" style="width:100%;justify-content:center;margin-top:14px;background:#16a34a;border-color:#15803d;color:#fff">' + ROOM_T[lang].rsAsk + '</button>' +
+        '<p style="color:#6b7280;font-size:0.78rem;margin-top:8px;line-height:1.5">' + ROOM_T[lang].rsTip + '</p>';
+    }
+
     // Monthly-stay mode: set by server only for ?monthly=1 on a room listed in monthly.items
     var MONTHLY = window.__MONTHLY || null;
     // Mobile bar's 租屋需求登記 link (monthly mode only): label + prefilled area follow the language
@@ -625,6 +648,7 @@
         monthlyDesc: '歡迎聯絡客服洽詢月租入住日期與細節',
         monthlyCta: '月租洽詢',
         rentalRequest: '租屋需求登記',
+        rsOpen: '房間狀態', rsAsk: '選日期・LINE 詢問', rsTip: '點綠色的空房日期，就能直接選入住日並傳 LINE 詢問。',
         monthlyLine: 'LINE 聯絡客服',
         shareCopied: '已複製連結'
       },
@@ -669,6 +693,7 @@
         monthlyDesc: '入居日や詳細はカスタマーサービスまでお気軽にお問い合わせください',
         monthlyCta: 'マンスリーのお問い合わせ',
         rentalRequest: 'お部屋探しリクエスト',
+        rsOpen: '空室状況', rsAsk: '日付を選んで LINE で問い合わせ', rsTip: '緑色の空いている日をタップすると、チェックイン日を選んで LINE でお問い合わせできます。',
         monthlyLine: 'LINE でお問い合わせ',
         shareCopied: 'コピーしました'
       },
@@ -713,6 +738,7 @@
         monthlyDesc: 'Contact us for move-in dates and details',
         monthlyCta: 'Monthly Inquiry',
         rentalRequest: 'Rental Request',
+        rsOpen: 'Room Availability', rsAsk: 'Pick dates & ask on LINE', rsTip: 'Tap a green free day to pick your check-in and ask us on LINE.',
         monthlyLine: 'LINE Customer Service',
         shareCopied: 'Link copied'
       }
@@ -1132,6 +1158,7 @@
           '<div id="availabilityCalendarMobile" style="margin-top:2.5rem">' +
           '<p style="color:#9ca3af;font-size:0.95rem">' + ROOM_T[lang].loading + '</p>' +
           '</div>' +
+          roomStatusAskBtn(lang) +
           '</div>' +
           '</section>';
       }
@@ -1151,6 +1178,7 @@
             '<h3 style="font-size:1rem;font-weight:600;color:#92400e;margin-bottom:12px;font-family:serif">' + ROOM_T[lang].availability + '</h3>' +
             '<div id="availabilityCalendar" style="min-height:220px">' +
             '<p style="color:#9ca3af;font-size:0.95rem">' + ROOM_T[lang].loading + '</p></div>' +
+            roomStatusAskBtn(lang) +
             '</div>';
         }
         if (MONTHLY) {
@@ -1161,6 +1189,7 @@
             '<p style="color:#fff;font-size:2rem;font-weight:700;line-height:1.2;margin-bottom:8px">¥' + Number(MONTHLY.price).toLocaleString('en-US') +
             '<span style="font-size:1rem;font-weight:500">' + ROOM_T[lang].perMonth + '</span></p>' +
             '<p style="color:#bbf7d0;font-size:0.8rem;margin-bottom:16px">' + ROOM_T[lang].monthlyDesc + '</p>' +
+            '<button type="button" onclick="openRoomStatus()" class="booking-primary" data-gtag-label="room_status_monthly" style="width:100%;justify-content:center;margin-bottom:8px;background:#fbbf24;color:#14532d;border-color:#fbbf24;box-shadow:none">' + ROOM_T[lang].rsOpen + '</button>' +
             '<a href="/monthly?register=1&area=' + encodeURIComponent(lang === 'zh-TW' ? (p.regionZh || '') : (p.regionEn || '')) + '" class="booking-primary" data-gtag-label="rental_request_room" style="text-decoration:none;justify-content:center;margin-bottom:8px;background:#fff;color:#15803d;border-color:#fff;box-shadow:none">' + ROOM_T[lang].rentalRequest + '</a>' +
             '<a href="https://lin.ee/YDEZNOL" target="_blank" rel="noopener" class="booking-primary" data-gtag-label="line_monthly" style="text-decoration:none;justify-content:center;margin-bottom:8px;background:#fff;color:#15803d;border-color:#fff;box-shadow:none">' + ROOM_T[lang].monthlyLine + '</a>' +
             '<a href="https://wa.me/+819054076414" target="_blank" rel="noopener" class="booking-primary" data-gtag-label="whatsapp_monthly" style="text-decoration:none;justify-content:center;background:transparent;color:#fff;border-color:rgba(255,255,255,0.7);box-shadow:none">' + ROOM_T[lang].bookingWaTitle + '</a>' +
@@ -1433,10 +1462,11 @@
           } else if (isBlocked) {
             bg = '#e5e7eb'; color = '#9ca3af'; cursor = 'default'; title = legendBooked;
           } else {
-            bg = '#f0fdf4'; color = '#15803d'; cursor = 'default'; title = legendAvail;
+            bg = '#f0fdf4'; color = '#15803d'; cursor = 'pointer'; title = legendAvail;
           }
+          var pickable = !isPast && !isBlocked;
 
-          html += '<div title="' + title + '" style="text-align:center;padding:5px 2px;border-radius:5px;' +
+          html += '<div' + (pickable ? ' data-rs-day="' + dateStr + '" role="button" tabindex="0"' : '') + ' title="' + title + '" style="text-align:center;padding:5px 2px;border-radius:5px;' +
             'background:' + bg + ';color:' + color + ';font-size:0.8rem;cursor:' + cursor + ';' +
             (isBlocked && !isPast ? 'text-decoration:line-through;' : '') + '">' + day + '</div>';
         }
@@ -1489,6 +1519,7 @@
         var mobileBarText = document.getElementById('mobileBookingBarText');
         if (mobileBarText && ROOM_T[lang]) mobileBarText.textContent = mobileBarLabel(lang);
         syncMobileRegister(lang);
+        if (window.RoomStatus) RoomStatus.setLang(lang);
         // Update nav links
         if (ROOM_T[lang]) {
           document.querySelectorAll('[data-i18n-room]').forEach(function(el) {

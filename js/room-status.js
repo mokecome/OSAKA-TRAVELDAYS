@@ -1,9 +1,11 @@
-// /monthly 「房間狀態」: per-room month calendars for the admin's monthly rooms
-// (booked nights from GET /api/monthly/availability). Visitor picks check-in /
-// check-out on a free range, sets guests, then sends the request to the official
-// LINE (prefilled message) or by email (POST /api/room-inquiries).
+// 「房間狀態」: month calendars with booked nights from the iCal cache. Visitor
+// picks check-in / check-out on a free range, sets guests, then sends the request
+// to the official LINE (prefilled message) or by email (POST /api/room-inquiries).
 //
-// Page hooks (monthly.html): RoomStatus.open(), RoomStatus.setLang(lang).
+// Page hooks:
+//   monthly.html  RoomStatus.open()                      all monthly rooms (GET /api/monthly/availability)
+//   room pages    RoomStatus.open({ roomId, checkin? })  one room (GET /api/room-status/:id)
+//   both          RoomStatus.setLang(lang)
 // The pure date helpers are also exported for Node tests (module.exports).
 (function (root) {
   'use strict';
@@ -11,7 +13,6 @@
   var LINE_ID = '@fgk8695x';
   var LINE_ADD_FRIEND = 'https://lin.ee/pGrA7Ej';
   var MONTHS_AHEAD = 5;      // this month + 5
-  var MONTHLY_MIN_NIGHTS = 28;
 
   // ---------- pure date helpers (YYYY-MM-DD strings, local calendar) ----------
   function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -53,8 +54,8 @@
   // ---------- strings ----------
   var S = {
     'zh-TW': {
-      title: '房間狀態', sub: '月租房源空房日曆｜可切換月份',
-      banner: '選房間與日期，直接傳官方 LINE 詢問', bannerSub: '點空房日期選入住日，再點一次選退房日',
+      title: '房間狀態', sub: '看看哪幾天還空著',
+      banner: '挑好日期，一鍵用 LINE 問我們', bannerSub: '先點入住日，再點退房日',
       lgFree: '可選', lgBooked: '已訂', lgPast: '已過', lgSel: '已選',
       updated: '約 {n} 分鐘前更新', updatedNow: '剛剛更新',
       perMonth: ' / 月', noCal: '此房間未連動行事曆，可選日期僅供參考，檔期以官方 LINE 確認為準。',
@@ -62,24 +63,23 @@
       pickCheckout: '請選擇退房日', conflict: '這段日期中間有已訂日期，請重新選擇。',
       checkoutOk: '可退房',
       selected: '已選', nights: '{n} 晚', next: '下一步', back: '上一步', close: '關閉',
-      resTitle: '你的預訂需求', room: '房間', dates: '日期', nightsL: '晚數', guests: '人數', guestsN: '{n} 人',
-      quoteTitle: '參考報價',
-      quoteMonthly: '月租參考 ¥{p} / 月', quoteMonthlySub: '實際金額依日期與人數，由官方 LINE 或 Email 回覆。',
-      quoteShort: '短住報價由官方 LINE 回覆。', quoteShortSub: '把需求傳到官方 LINE，我們會依日期與人數回覆報價。',
-      lineBtn: '傳送到官方 LINE', lineNote: '會打開官方 LINE，訊息已幫你填好，按下傳送才會送出。',
-      pcNote: '用電腦的話：先「複製訊息」，再加官方 LINE 好友，把訊息貼上傳送。',
+      resTitle: '確認你的入住需求', room: '房間', dates: '日期', nightsL: '晚數', guests: '人數', guestsN: '{n} 人',
+      lineBtn: '傳送到官方 LINE',
+      howMobileT: '📱 手機版操作', howMobile: '使用手機開啟本頁面，點擊聯絡按鈕後，系統將自動開啟 LINE 官方帳號，並預先填入詢問訊息。確認內容後，按下「傳送」即可完成聯絡。',
+      howPcT: '💻 電腦版操作', howPc: '使用電腦開啟本頁面，請先點擊「複製訊息」，再加入旅行日 LINE 官方好友，將複製的訊息貼上對話視窗，按下「傳送」即可。',
+      howFoot: '※ 手機版支援自動開啟 LINE 並帶入訊息；電腦版請依照上述步驟手動複製及傳送。',
       copy: '複製訊息', copied: '已複製！', addFriend: '加官方 LINE 好友', msgLabel: '訊息內容',
       emailToggle: '改用 Email 詢問', emailName: '姓名', emailEmail: 'Email', emailContact: '其他聯絡方式（LINE ID／電話，選填）',
       emailNote: '備註（選填）', emailSend: '送出 Email 詢問', sending: '送出中…',
       errName: '請填寫姓名。', errEmail: '請輸入正確的 Email。', errTaken: '這段日期剛剛被訂走了，請重新選擇日期。',
       errSend: '送出失敗，請稍後再試，或改用 LINE 詢問。',
       okTitle: '已收到你的詢問！', okText: '我們會盡快以 Email 回覆檔期與報價，謝謝。',
-      msgHead: '【房間檔期詢問】', msgFoot: '（來自網站房間狀態）',
+      msgHead: '【旅行日・空房詢問】', msgFoot: '（來自網站房間狀態）',
       wd: ['日', '一', '二', '三', '四', '五', '六'], month: '{y}年{m}月'
     },
     'ja': {
-      title: '空室状況', sub: 'マンスリー物件の空室カレンダー｜月の切り替え可',
-      banner: '部屋と日付を選んで、公式 LINE で問い合わせ', bannerSub: '空いている日をタップしてチェックイン日、もう一度タップでチェックアウト日',
+      title: '空室状況', sub: '空いている日をチェック',
+      banner: '日程を選んで、LINE でかんたんお問い合わせ', bannerSub: 'チェックイン日 → チェックアウト日の順にタップ',
       lgFree: '選択可', lgBooked: '予約済', lgPast: '過去', lgSel: '選択中',
       updated: '約 {n} 分前に更新', updatedNow: 'たった今更新',
       perMonth: ' / 月', noCal: 'この部屋はカレンダー未連携のため、空室は目安です。最終確認は公式 LINE にて行います。',
@@ -87,24 +87,23 @@
       pickCheckout: 'チェックアウト日を選択してください', conflict: '期間内に予約済みの日があります。日付を選び直してください。',
       checkoutOk: '退室可',
       selected: '選択中', nights: '{n} 泊', next: '次へ', back: '戻る', close: '閉じる',
-      resTitle: 'ご希望内容', room: '部屋', dates: '日程', nightsL: '泊数', guests: '人数', guestsN: '{n} 名',
-      quoteTitle: '参考料金',
-      quoteMonthly: 'マンスリー参考 ¥{p} / 月', quoteMonthlySub: '実際の料金は日程・人数により、公式 LINE またはメールでご案内します。',
-      quoteShort: '短期滞在の料金は公式 LINE でご案内します。', quoteShortSub: 'ご希望を公式 LINE に送っていただければ、日程と人数に合わせてお見積りします。',
-      lineBtn: '公式 LINE に送信', lineNote: '公式 LINE が開き、メッセージは入力済みです。送信ボタンを押すと送られます。',
-      pcNote: 'パソコンの場合：「メッセージをコピー」して公式 LINE を友だち追加し、貼り付けて送信してください。',
+      resTitle: 'ご希望内容の確認', room: '部屋', dates: '日程', nightsL: '泊数', guests: '人数', guestsN: '{n} 名',
+      lineBtn: '公式 LINE に送信',
+      howMobileT: '📱 スマートフォンの場合', howMobile: 'スマートフォンでこのページを開き、上のボタンを押すと旅行日の LINE 公式アカウントが自動で開き、お問い合わせ内容が入力された状態になります。内容をご確認のうえ「送信」を押せば完了です。',
+      howPcT: '💻 パソコンの場合', howPc: 'パソコンでご覧の場合は、まず「メッセージをコピー」を押し、旅行日の LINE 公式アカウントを友だち追加してください。トーク画面にコピーした内容を貼り付けて「送信」を押せば完了です。',
+      howFoot: '※ LINE の自動起動とメッセージの自動入力はスマートフォンのみ対応しています。パソコンでは上記の手順でコピーして送信してください。',
       copy: 'メッセージをコピー', copied: 'コピーしました！', addFriend: '公式 LINE を友だち追加', msgLabel: 'メッセージ内容',
       emailToggle: 'メールで問い合わせる', emailName: 'お名前', emailEmail: 'メールアドレス', emailContact: 'その他の連絡先（LINE ID／電話・任意）',
       emailNote: '備考（任意）', emailSend: 'メールで送信', sending: '送信中…',
       errName: 'お名前を入力してください。', errEmail: '正しいメールアドレスを入力してください。', errTaken: 'この日程は先ほど予約が入りました。日付を選び直してください。',
       errSend: '送信に失敗しました。時間をおいて再度お試しいただくか、LINE でお問い合わせください。',
       okTitle: 'お問い合わせを受け付けました！', okText: '空室と料金をメールにて折り返しご連絡いたします。',
-      msgHead: '【空室状況のお問い合わせ】', msgFoot: '（ウェブサイトの空室状況より）',
+      msgHead: '【旅行日・空室のお問い合わせ】', msgFoot: '（ウェブサイトの空室状況より）',
       wd: ['日', '月', '火', '水', '木', '金', '土'], month: '{y}年{m}月'
     },
     'en': {
-      title: 'Room Availability', sub: 'Monthly-stay calendars · switch months',
-      banner: 'Pick a room and dates, then ask us on LINE', bannerSub: 'Tap a free day for check-in, then tap again for check-out',
+      title: 'Room Availability', sub: 'See which days are still free',
+      banner: 'Pick your dates and ask us on LINE in one tap', bannerSub: 'Tap your check-in day, then your check-out day',
       lgFree: 'Available', lgBooked: 'Booked', lgPast: 'Past', lgSel: 'Selected',
       updated: 'Updated about {n} min ago', updatedNow: 'Just updated',
       perMonth: ' / month', noCal: 'This room has no synced calendar — dates are a guide only; we confirm availability on LINE.',
@@ -112,27 +111,30 @@
       pickCheckout: 'Now choose your check-out day', conflict: 'Some nights in that range are booked. Please choose again.',
       checkoutOk: 'Check-out',
       selected: 'Selected', nights: '{n} nights', next: 'Next', back: 'Back', close: 'Close',
-      resTitle: 'Your request', room: 'Room', dates: 'Dates', nightsL: 'Nights', guests: 'Guests', guestsN: '{n}',
-      quoteTitle: 'Reference price',
-      quoteMonthly: 'Monthly from ¥{p} / month', quoteMonthlySub: 'We will confirm the exact price for your dates and guests on LINE or by email.',
-      quoteShort: 'Short-stay prices are quoted on LINE.', quoteShortSub: 'Send your request to our official LINE and we will reply with a quote.',
-      lineBtn: 'Send to official LINE', lineNote: 'Opens our official LINE with the message filled in — it is only sent when you tap send.',
-      pcNote: 'On a computer: copy the message, add our official LINE as a friend, then paste and send it.',
+      resTitle: 'Check your stay details', room: 'Room', dates: 'Dates', nightsL: 'Nights', guests: 'Guests', guestsN: '{n}',
+      lineBtn: 'Send to official LINE',
+      howMobileT: '📱 On your phone', howMobile: 'Open this page on your phone and tap the button above: our official LINE account opens automatically with your inquiry already filled in. Check it, then tap "Send" and you are done.',
+      howPcT: '💻 On a computer', howPc: 'Click "Copy message" first, then add Travel Days on LINE as a friend, paste the message into the chat and tap "Send".',
+      howFoot: '※ Opening LINE with the message filled in only works on phones; on a computer please copy and send the message as described above.',
       copy: 'Copy message', copied: 'Copied!', addFriend: 'Add official LINE', msgLabel: 'Message',
       emailToggle: 'Ask by email instead', emailName: 'Name', emailEmail: 'Email', emailContact: 'Other contact (LINE ID / phone, optional)',
       emailNote: 'Notes (optional)', emailSend: 'Send email inquiry', sending: 'Sending…',
       errName: 'Please enter your name.', errEmail: 'Please enter a valid email address.', errTaken: 'Those dates were just booked. Please pick other dates.',
       errSend: 'Sending failed. Please try again later or ask us on LINE.',
       okTitle: 'We have received your inquiry!', okText: 'We will reply by email with availability and price soon.',
-      msgHead: '[Room availability inquiry]', msgFoot: '(sent from the website)',
+      msgHead: '[Travel Days · availability inquiry]', msgFoot: '(sent from the website)',
       wd: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], month: '{m}/{y}'
     }
   };
 
   // ---------- state ----------
   var lang = 'zh-TW';
-  var data = null;        // API response
+  var src = null;         // API url of the current view (all monthly rooms or one room)
+  var cache = {};         // src -> API response, so the two modes don't overwrite each other
+  var data = null;        // cache[src]
   var loadState = 'idle'; // idle | loading | ok | error
+  var single = false;     // one-room mode (room pages)
+  var pendingCheckin = null;
   var monthOffset = 0;
   var roomId = null, sel = null; // selection
   var view = 'calendar';  // calendar | result | done
@@ -178,12 +180,28 @@
 
   // ---------- data ----------
   function load() {
+    var url = src;
     loadState = 'loading';
     render();
-    fetch('/api/monthly/availability')
+    fetch(url)
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-      .then(function (d) { data = d; loadState = 'ok'; render(); })
-      .catch(function () { loadState = 'error'; render(); });
+      .then(function (d) {
+        cache[url] = d;
+        if (url !== src) return; // switched mode meanwhile
+        data = d; loadState = 'ok'; applyPendingCheckin(); render();
+      })
+      .catch(function () { if (url === src) { loadState = 'error'; render(); } });
+  }
+
+  // Room pages can open the modal from a day clicked on their own calendar
+  function applyPendingCheckin() {
+    if (!pendingCheckin || !data || !data.rooms.length) return;
+    var r = data.rooms[0], day = pendingCheckin;
+    pendingCheckin = null;
+    roomId = r.id;
+    sel = pickDay(null, day, blockedOf(r), todayStr()).sel;
+    var now = new Date(), d = parse(day);
+    monthOffset = Math.max(0, Math.min(MONTHS_AHEAD, (d.getFullYear() - now.getFullYear()) * 12 + d.getMonth() - now.getMonth()));
   }
 
   // ---------- render ----------
@@ -216,7 +234,8 @@
   }
 
   function renderCalendar() {
-    var h = '<div class="rs-head"><h2>' + esc(T('title')) + '</h2><p>' + esc(T('sub')) + '</p></div>' +
+    var title = single && data && data.rooms[0] ? loc(data.rooms[0].name) : T('title');
+    var h = '<div class="rs-head"><h2>' + esc(title) + '</h2><p>' + esc(single ? T('title') + '｜' + T('sub') : T('sub')) + '</p></div>' +
       '<div class="rs-banner"><strong>' + esc(T('banner')) + '</strong><span>' + esc(T('bannerSub')) + '</span></div>';
     if (loadState !== 'ok') {
       return h + '<p class="rs-msg">' + esc(T(loadState === 'error' ? 'loadErr' : 'loading')) + '</p>';
@@ -243,10 +262,10 @@
       var blocked = blockedOf(r);
       var mine = roomId === r.id ? sel : null;
       h += '<section class="rs-room' + (mine ? ' active' : '') + '">' +
-        '<div class="rs-room-head">' +
+        (single ? '' : '<div class="rs-room-head">' +
           (r.cover ? '<img src="' + esc(r.cover) + '" alt="" loading="lazy">' : '') +
           '<div><h3>' + esc(loc(r.name)) + '</h3>' +
-          (r.price ? '<p class="rs-price">¥' + money(r.price) + esc(T('perMonth')) + '</p>' : '') + '</div></div>' +
+          (r.price ? '<p class="rs-price">¥' + money(r.price) + esc(T('perMonth')) + '</p>' : '') + '</div></div>') +
         (r.noCalendar ? '<p class="rs-nocal">' + esc(T('noCal')) + '</p>' : '') +
         '<div class="rs-days">';
       for (var d = 1; d <= days; d++) {
@@ -293,13 +312,12 @@
       T('dates') + '：' + fmtDate(sel.ci, true) + ' → ' + fmtDate(sel.co, true),
       T('nightsL') + '：' + T('nights', { n: n }),
       T('guests') + '：' + T('guestsN', { n: guests }),
-      T('msgFoot') + ' ' + location.origin + '/monthly'
+      T('msgFoot') + ' ' + location.origin + location.pathname
     ].join('\n');
   }
 
   function renderResult() {
     var r = room(), n = nightsBetween(sel.ci, sel.co);
-    var monthly = n >= MONTHLY_MIN_NIGHTS && r.price;
     var msg = lineMessage();
     var lineUrl = 'https://line.me/R/oaMessage/' + LINE_ID + '/?' + encodeURIComponent(msg);
     var row = function (k, v) { return '<div class="rs-row"><span>' + esc(k) + '</span><strong>' + v + '</strong></div>'; };
@@ -313,12 +331,11 @@
           '<strong>' + esc(T('guestsN', { n: guests })) + '</strong>' +
           '<button type="button" data-act="guests+" aria-label="+"' + (guests >= 20 ? ' disabled' : '') + '>+</button></div></div>' +
       '</div>' +
-      '<div class="rs-quote"><p class="rs-quote-title">' + esc(T('quoteTitle')) + '</p>' +
-        '<p class="rs-quote-main">' + esc(monthly ? T('quoteMonthly', { p: money(r.price) }) : T('quoteShort')) + '</p>' +
-        '<p class="rs-quote-sub">' + esc(monthly ? T('quoteMonthlySub') : T('quoteShortSub')) + '</p></div>' +
       '<a class="rs-btn line" href="' + esc(lineUrl) + '" target="_blank" rel="noopener" data-act="line">' + esc(T('lineBtn')) + '</a>' +
-      '<p class="rs-note">' + esc(T('lineNote')) + '</p>' +
-      '<p class="rs-note">' + esc(T('pcNote')) + '</p>' +
+      '<div class="rs-howto">' +
+        '<p><strong>' + esc(T('howMobileT')) + '</strong>' + esc(T('howMobile')) + '</p>' +
+        '<p><strong>' + esc(T('howPcT')) + '</strong>' + esc(T('howPc')) + '</p>' +
+        '<p class="rs-howto-foot">' + esc(T('howFoot')) + '</p></div>' +
       '<div class="rs-two">' +
         '<button type="button" class="rs-btn ghost" data-act="copy">' + esc(T('copy')) + '</button>' +
         '<a class="rs-btn ghost" href="' + LINE_ADD_FRIEND + '" target="_blank" rel="noopener" data-act="addfriend">' + esc(T('addFriend')) + '</a></div>' +
@@ -397,7 +414,7 @@
         website: form.elements.website.value, lang: lang
       })
     }).then(function (r) {
-      if (r.status === 409) { data = null; show(T('errTaken')); load(); return; }
+      if (r.status === 409) { delete cache[src]; data = null; show(T('errTaken')); load(); return; }
       if (!r.ok) throw new Error(r.status);
       track('room_inquiry_email', { guests: guests });
       view = 'done'; render(); modal.scrollTop = 0;
@@ -407,16 +424,22 @@
 
   function onKey(e) { if (e.key === 'Escape' && modal && !modal.hidden) close(); }
 
-  function open() {
+  function open(opts) {
+    opts = opts || {};
     ensureModal();
+    var url = opts.roomId ? '/api/room-status/' + encodeURIComponent(opts.roomId) : '/api/monthly/availability';
+    if (url !== src) { src = url; single = !!opts.roomId; view = 'calendar'; sel = null; roomId = null; monthOffset = 0; }
     if (view === 'done') { view = 'calendar'; sel = null; roomId = null; }
+    data = cache[src] || null;
+    loadState = data ? 'ok' : 'idle';
+    if (opts.checkin) { view = 'calendar'; sel = null; hint = ''; pendingCheckin = opts.checkin; applyPendingCheckin(); }
     hint = '';
     modal.hidden = false;
     modal.scrollTop = 0;
     document.body.style.overflow = 'hidden';
     document.addEventListener('keydown', onKey);
     track('room_status_open');
-    if (!data || loadState === 'error') load(); else render();
+    if (!data) load(); else render();
   }
   function close() {
     if (!modal) return;
