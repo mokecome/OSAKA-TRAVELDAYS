@@ -129,11 +129,10 @@
 
   // ---------- state ----------
   var lang = 'zh-TW';
-  var src = null;         // API url of the current view (all monthly rooms or one room)
+  var MONTHLY_SRC = '/api/monthly/availability';
+  var src = null;         // API url of the current view: MONTHLY_SRC or /api/room-status/<id>
   var cache = {};         // src -> API response, so the two modes don't overwrite each other
-  var data = null;        // cache[src]
-  var loadState = 'idle'; // idle | loading | ok | error
-  var single = false;     // one-room mode (room pages)
+  var loadFailed = false; // "loading" = no cache[src] yet and not failed
   var pendingCheckin = null;
   var monthOffset = 0;
   var roomId = null, sel = null; // selection
@@ -160,7 +159,9 @@
     for (var k in extra || {}) p[k] = extra[k];
     root.gtag('event', name, p);
   }
-  function room() { return data && data.rooms.filter(function (r) { return r.id === roomId; })[0]; }
+  function cur() { return cache[src] || null; }
+  function isSingle() { return src !== MONTHLY_SRC; } // one-room mode (room pages)
+  function room() { var d = cur(); return d && d.rooms.filter(function (r) { return r.id === roomId; })[0]; }
   function blockedOf(r) { if (!r._set) r._set = new Set(r.blocked || []); return r._set; }
 
   function fmtDate(s, withYear) {
@@ -179,24 +180,26 @@
   }
 
   // ---------- data ----------
+  // Keeps showing what is cached while it refreshes
   function load() {
     var url = src;
-    loadState = 'loading';
+    loadFailed = false;
     render();
     fetch(url)
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
       .then(function (d) {
         cache[url] = d;
         if (url !== src) return; // switched mode meanwhile
-        data = d; loadState = 'ok'; applyPendingCheckin(); render();
+        applyPendingCheckin(); render();
       })
-      .catch(function () { if (url === src) { loadState = 'error'; render(); } });
+      .catch(function () { if (url === src && !cur()) { loadFailed = true; render(); } });
   }
 
   // Room pages can open the modal from a day clicked on their own calendar
   function applyPendingCheckin() {
-    if (!pendingCheckin || !data || !data.rooms.length) return;
-    var r = data.rooms[0], day = pendingCheckin;
+    var d0 = cur();
+    if (!pendingCheckin || !d0 || !d0.rooms.length) return;
+    var r = d0.rooms[0], day = pendingCheckin;
     pendingCheckin = null;
     roomId = r.id;
     sel = pickDay(null, day, blockedOf(r), todayStr()).sel;
@@ -234,11 +237,12 @@
   }
 
   function renderCalendar() {
-    var title = single && data && data.rooms[0] ? loc(data.rooms[0].name) : T('title');
-    var h = '<div class="rs-head"><h2>' + esc(title) + '</h2><p>' + esc(single ? T('title') + '｜' + T('sub') : T('sub')) + '</p></div>' +
+    var data = cur(), single = isSingle();
+    var head = single && data && data.rooms[0] ? [loc(data.rooms[0].name), T('title') + '｜' + T('sub')] : [T('title'), T('sub')];
+    var h = '<div class="rs-head"><h2>' + esc(head[0]) + '</h2><p>' + esc(head[1]) + '</p></div>' +
       '<div class="rs-banner"><strong>' + esc(T('banner')) + '</strong><span>' + esc(T('bannerSub')) + '</span></div>';
-    if (loadState !== 'ok') {
-      return h + '<p class="rs-msg">' + esc(T(loadState === 'error' ? 'loadErr' : 'loading')) + '</p>';
+    if (!data) {
+      return h + '<p class="rs-msg">' + esc(T(loadFailed ? 'loadErr' : 'loading')) + '</p>';
     }
     if (!data.rooms.length) return h + '<p class="rs-msg">' + esc(T('empty')) + '</p>';
 
@@ -414,7 +418,7 @@
         website: form.elements.website.value, lang: lang
       })
     }).then(function (r) {
-      if (r.status === 409) { delete cache[src]; data = null; show(T('errTaken')); load(); return; }
+      if (r.status === 409) { show(T('errTaken')); load(); return; }
       if (!r.ok) throw new Error(r.status);
       track('room_inquiry_email', { guests: guests });
       view = 'done'; render(); modal.scrollTop = 0;
@@ -427,19 +431,22 @@
   function open(opts) {
     opts = opts || {};
     ensureModal();
-    var url = opts.roomId ? '/api/room-status/' + encodeURIComponent(opts.roomId) : '/api/monthly/availability';
-    if (url !== src) { src = url; single = !!opts.roomId; view = 'calendar'; sel = null; roomId = null; monthOffset = 0; }
-    if (view === 'done') { view = 'calendar'; sel = null; roomId = null; }
-    data = cache[src] || null;
-    loadState = data ? 'ok' : 'idle';
-    if (opts.checkin) { view = 'calendar'; sel = null; hint = ''; pendingCheckin = opts.checkin; applyPendingCheckin(); }
+    // Follow the page language (both pages keep it in localStorage 'lang')
+    try { var l = localStorage.getItem('lang'); if (S[l]) lang = l; } catch (e) {}
+    var url = opts.roomId ? '/api/room-status/' + encodeURIComponent(opts.roomId) : MONTHLY_SRC;
+    var switched = url !== src;
+    if (switched) { src = url; monthOffset = 0; }
+    if (switched || view === 'done' || opts.checkin) { view = 'calendar'; sel = null; roomId = null; }
     hint = '';
+    pendingCheckin = opts.checkin || null;
+    applyPendingCheckin();
     modal.hidden = false;
     modal.scrollTop = 0;
     document.body.style.overflow = 'hidden';
     document.addEventListener('keydown', onKey);
     track('room_status_open');
-    if (!data) load(); else render();
+    // One room must match the room page's own (30s-fresh) calendar, so always refresh it
+    if (!cur() || isSingle()) load(); else render();
   }
   function close() {
     if (!modal) return;

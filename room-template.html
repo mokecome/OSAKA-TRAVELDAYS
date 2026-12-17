@@ -476,7 +476,7 @@
   </style>
   <script src="/js/monthly-features.js?v=1"></script>
   <link rel="stylesheet" href="/css/room-status.css?v=1">
-  <script src="/js/room-status.js?v=3" defer></script>
+  <script src="/js/room-status.js?v=4" defer></script>
 </head>
 <body>
   <!-- Header -->
@@ -572,7 +572,6 @@
     // 房間狀態 for this one room (js/room-status.js, loaded with defer)
     function openRoomStatus(checkin) {
       if (!window.RoomStatus || !window.__PROPERTY_DATA) return;
-      RoomStatus.setLang(getCurrentLang());
       RoomStatus.open({ roomId: window.__PROPERTY_DATA.id, checkin: checkin || null });
     }
     window.openRoomStatus = openRoomStatus;
@@ -580,10 +579,6 @@
     document.addEventListener('click', function (e) {
       var cell = e.target.closest && e.target.closest('[data-rs-day]');
       if (cell) openRoomStatus(cell.getAttribute('data-rs-day'));
-    });
-    document.addEventListener('keydown', function (e) {
-      if (e.key !== 'Enter' || !e.target.getAttribute || !e.target.getAttribute('data-rs-day')) return;
-      openRoomStatus(e.target.getAttribute('data-rs-day'));
     });
     function roomStatusAskBtn(lang) {
       return '<button type="button" onclick="openRoomStatus()" class="booking-primary" data-gtag-label="room_status_room" style="width:100%;justify-content:center;margin-top:14px;background:#16a34a;border-color:#15803d;color:#fff">' + ROOM_T[lang].rsAsk + '</button>' +
@@ -1252,7 +1247,7 @@
 
     // ========== Booking click tracking (delegated) ==========
     document.addEventListener('click', function(e) {
-      var link = e.target.closest('a[data-gtag-label], .airbnb-cta');
+      var link = e.target.closest('[data-gtag-label], .airbnb-cta');
       if (!link || !window.gtag) return;
       var label = link.getAttribute('data-gtag-label') || 'airbnb_booking';
       gtag('event', 'click', { event_category: 'outbound', event_label: label, transport_type: 'beacon' });
@@ -1456,19 +1451,20 @@
           var isPast = d < today;
           var isBlocked = blockedSet[dateStr];
 
-          var bg, color, cursor, title;
+          var bg, color, cursor, title, tag = 'div', attrs = '';
           if (isPast) {
             bg = '#f9fafb'; color = '#d1d5db'; cursor = 'default'; title = '';
           } else if (isBlocked) {
             bg = '#e5e7eb'; color = '#9ca3af'; cursor = 'default'; title = legendBooked;
           } else {
             bg = '#f0fdf4'; color = '#15803d'; cursor = 'pointer'; title = legendAvail;
+            // free day: a real button (keyboard Enter/Space for free) that opens 房間狀態 at this check-in
+            tag = 'button'; attrs = ' type="button" data-rs-day="' + dateStr + '"';
           }
-          var pickable = !isPast && !isBlocked;
 
-          html += '<div' + (pickable ? ' data-rs-day="' + dateStr + '" role="button" tabindex="0"' : '') + ' title="' + title + '" style="text-align:center;padding:5px 2px;border-radius:5px;' +
+          html += '<' + tag + attrs + ' title="' + title + '" style="display:block;width:100%;border:0;font-family:inherit;line-height:inherit;text-align:center;padding:5px 2px;border-radius:5px;' +
             'background:' + bg + ';color:' + color + ';font-size:0.8rem;cursor:' + cursor + ';' +
-            (isBlocked && !isPast ? 'text-decoration:line-through;' : '') + '">' + day + '</div>';
+            (isBlocked && !isPast ? 'text-decoration:line-through;' : '') + '">' + day + '</' + tag + '>';
         }
         html += '</div>';
         if (isFirst) {

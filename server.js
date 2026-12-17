@@ -793,23 +793,27 @@ function attachWebpUrl(img) {
   return img;
 }
 
+// Public URL for a property_images row: leading '/', ?mtime cache-buster for
+// local files (nginx caches images for a year), plus WebP variants.
+function normalizeImage(img) {
+  if (img.url && !img.url.startsWith('http') && !img.url.startsWith('/')) {
+    img.url = '/' + img.url;
+  }
+  if (img.isLocal && img.url) {
+    try {
+      const filePath = path.join(__dirname, img.url.replace(/^\//, ''));
+      const mtime = Math.floor(fs.statSync(filePath).mtimeMs / 1000);
+      img.url = img.url + '?' + mtime;
+    } catch (e) {}
+  }
+  attachWebpUrl(img);
+  return img;
+}
+
 function getPropertyWithImages(prop) {
   if (!prop) return null;
-  prop.images = db.prepare('SELECT id, propertyId, url, isLocal, filename, sortOrder, isCover FROM property_images WHERE propertyId = ? ORDER BY sortOrder').all(prop.id);
-  prop.images = prop.images.map(img => {
-    if (img.url && !img.url.startsWith('http') && !img.url.startsWith('/')) {
-      img.url = '/' + img.url;
-    }
-    if (img.isLocal && img.url) {
-      try {
-        const filePath = path.join(__dirname, img.url.replace(/^\//, ''));
-        const mtime = Math.floor(fs.statSync(filePath).mtimeMs / 1000);
-        img.url = img.url + '?' + mtime;
-      } catch (e) {}
-    }
-    attachWebpUrl(img);
-    return img;
-  });
+  prop.images = db.prepare('SELECT id, propertyId, url, isLocal, filename, sortOrder, isCover FROM property_images WHERE propertyId = ? ORDER BY sortOrder').all(prop.id)
+    .map(normalizeImage);
   prop.quickInfo    = safeParseJSON(prop.quickInfo);
   prop.amenities    = safeParseJSON(prop.amenities);
   prop.spaceIntro   = safeParseJSON(prop.spaceIntro);
@@ -1621,6 +1625,7 @@ const ICAL_TTL_MS = 30000; // 30 seconds
 // it needlessly hammers the upstream iCal feed). The background refresher routes
 // through here too, so it can't race a user request either.
 const inflightIcal = new Map(); // property_id -> Promise<blockedDates>
+const getIcalCacheRow = db.prepare('SELECT blocked_dates, fetched_at FROM ical_cache WHERE property_id = ?');
 function fetchAndCacheIcal(id, icalUrl, timeoutMs) {
   const existing = inflightIcal.get(id);
   if (existing) return existing;
@@ -1630,6 +1635,7 @@ function fetchAndCacheIcal(id, icalUrl, timeoutMs) {
     const text = await response.text();
     const blockedDates = parseIcal(text);
     db.prepare('INSERT OR REPLACE INTO ical_cache (property_id, blocked_dates, fetched_at) VALUES (?,?,?)').run(id, JSON.stringify(blockedDates), Date.now());
+    invalidateRoomStatus(id); // keep the 房間狀態 modal in step with the room page's own calendar
     return blockedDates;
   })();
   inflightIcal.set(id, p);
@@ -1644,7 +1650,7 @@ app.get('/api/properties/:id/availability', async (req, res) => {
     if (!prop.ical_url) return res.json({ blockedDates: [] });
 
     const forceFresh = req.query.fresh === '1';
-    const cached = db.prepare('SELECT blocked_dates, fetched_at FROM ical_cache WHERE property_id = ?').get(req.params.id);
+    const cached = getIcalCacheRow.get(req.params.id);
     if (!forceFresh && cached && Date.now() - cached.fetched_at < ICAL_TTL_MS) {
       return res.json({ blockedDates: JSON.parse(cached.blocked_dates) });
     }
@@ -1654,7 +1660,7 @@ app.get('/api/properties/:id/availability', async (req, res) => {
   } catch (err) {
     console.error('iCal fetch error:', err.message);
     try {
-      const stale = db.prepare('SELECT blocked_dates FROM ical_cache WHERE property_id = ?').get(req.params.id);
+      const stale = getIcalCacheRow.get(req.params.id);
       if (stale) return res.json({ blockedDates: JSON.parse(stale.blocked_dates) });
     } catch (_) {}
     res.status(502).json({ error: 'iCal fetch failed', blockedDates: [] });
@@ -2332,15 +2338,16 @@ function getMonthlyItems() {
 
 // One room's calendar for the 房間狀態 modal. price is the admin monthly price,
 // or null when the room is not in monthly.items (nightly room pages).
-function roomStatusEntry(prop, monthlyItem) {
-  const p = getPropertyWithImages(prop);
+const getCoverImage = db.prepare('SELECT url, isLocal FROM property_images WHERE propertyId = ? ORDER BY isCover DESC, sortOrder LIMIT 1');
+function roomStatusEntry(p, monthlyItem) {
   if (!p) return null;
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const from = localYmd(today);
   const end = new Date(today); end.setDate(end.getDate() + ROOM_STATUS_DAYS);
   const to = localYmd(end);
-  const cache = p.ical_url ? db.prepare('SELECT blocked_dates, fetched_at FROM ical_cache WHERE property_id = ?').get(p.id) : null;
-  const cover = p.images.find(i => i.isCover) || p.images[0];
+  const cache = p.ical_url ? getIcalCacheRow.get(p.id) : null;
+  const coverRow = getCoverImage.get(p.id);
+  const cover = coverRow && normalizeImage(coverRow);
   return {
     id: p.id,
     name: safeParseJSON(p.name, p.name),
@@ -2353,8 +2360,10 @@ function roomStatusEntry(prop, monthlyItem) {
 }
 
 const getRoomStatusProp = db.prepare('SELECT id, name, ical_url FROM properties WHERE id = ?');
-const roomStatusCache = new Map(); // key -> { data, expiresAt }
-function sendRoomStatus(res, key, build) {
+const roomStatusCache = new Map(); // 'monthly' | 'room:<id>' -> { data, expiresAt }
+function invalidateRoomStatus(id) { roomStatusCache.delete('room:' + id); roomStatusCache.delete('monthly'); }
+const monthlyItemFor = id => getMonthlyItems().find(it => it.propertyId === id);
+function sendRoomStatus(res, key, build, browserCache = 'public, max-age=300') {
   let hit = roomStatusCache.get(key);
   if (!hit || Date.now() >= hit.expiresAt) {
     const data = build();
@@ -2362,7 +2371,7 @@ function sendRoomStatus(res, key, build) {
     hit = { data, expiresAt: Date.now() + AVAIL_CACHE_TTL_MS };
     roomStatusCache.set(key, hit);
   }
-  res.set('Cache-Control', 'public, max-age=300');
+  res.set('Cache-Control', browserCache);
   res.json(hit.data);
 }
 
@@ -2371,13 +2380,14 @@ app.get('/api/monthly/availability', (req, res) => sendRoomStatus(res, 'monthly'
   rooms: getMonthlyItems().map(it => roomStatusEntry(getRoomStatusProp.get(it.propertyId), it)).filter(Boolean)
 })));
 
-// A single room (room pages, monthly or nightly)
+// A single room (room pages, monthly or nightly). Not cached in the browser:
+// it must agree with the page's own calendar, which refreshes iCal every 30s.
 app.get('/api/room-status/:id', (req, res) => {
   const id = String(req.params.id).slice(0, 100);
   sendRoomStatus(res, 'room:' + id, () => {
-    const entry = roomStatusEntry(getRoomStatusProp.get(id), getMonthlyItems().find(it => it.propertyId === id));
+    const entry = roomStatusEntry(getRoomStatusProp.get(id), monthlyItemFor(id));
     return entry && { rooms: [entry] };
-  });
+  }, 'no-cache');
 });
 
 app.post('/api/room-inquiries', rentalRequestLimiter, (req, res) => {
@@ -2387,7 +2397,7 @@ app.post('/api/room-inquiries', rentalRequestLimiter, (req, res) => {
   const dateRe = /^\d{4}-\d{2}-\d{2}$/;
 
   const propertyId = str(b.propertyId, 100);
-  const item = getMonthlyItems().find(it => it.propertyId === propertyId); // only for the reference price
+  const item = monthlyItemFor(propertyId); // only for the reference price
   const prop = getRoomStatusProp.get(propertyId);
   if (!prop) return res.status(400).json({ error: 'invalid room' });
 
@@ -2400,7 +2410,7 @@ app.post('/api/room-inquiries', rentalRequestLimiter, (req, res) => {
   const cur = new Date(checkin + 'T00:00:00'), last = new Date(checkout + 'T00:00:00');
   while (cur < last && nights.length <= 400) { nights.push(localYmd(cur)); cur.setDate(cur.getDate() + 1); }
   if (nights.length > 400) return res.status(400).json({ error: 'stay too long' });
-  const cache = prop.ical_url ? db.prepare('SELECT blocked_dates FROM ical_cache WHERE property_id = ?').get(prop.id) : null;
+  const cache = prop.ical_url ? getIcalCacheRow.get(prop.id) : null;
   if (cache) {
     const blocked = new Set(safeParseJSON(cache.blocked_dates, []));
     if (nights.some(d => blocked.has(d))) return res.status(409).json({ error: 'dates not available' });
