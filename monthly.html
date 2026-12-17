@@ -161,6 +161,8 @@
     .rr-success { text-align: center; background: #fff; border: 2px solid #4ade80; border-radius: 16px; padding: 40px 20px; color: #14532d; }
     .rr-success .rr-check { width: 56px; height: 56px; border-radius: 50%; background: #16a34a; color: #fff; display: inline-flex; align-items: center; justify-content: center; margin-bottom: 12px; }
     .rr-success h3 { font-size: 1.4rem; font-weight: 700; margin-bottom: 6px; }
+    /* card shows the first 2 lines of the note; the full text is on the room page */
+    .monthly-note { white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .rr-hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
 
     /* 房間狀態 modal (js/room-status.js) */
@@ -691,7 +693,7 @@
             (meta ? '<p class="text-sm mg-muted mb-3">' + esc(meta) + '</p>' : '') +
             '<p class="monthly-special">' + T['monthly.special'] + '</p>' +
             '<p class="monthly-price">¥' + Number(it.price).toLocaleString('en-US') + '<small>' + T['monthly.perMonth'] + '</small></p>' +
-            (it.note ? '<p class="text-sm mg-text mt-2">' + esc(it.note) + '</p>' : '') +
+            (it.note ? '<p class="text-sm mg-text mt-2 monthly-note">' + esc(it.note) + '</p>' : '') +
           '</div></a>';
       });
       grid.innerHTML = cards.length ? cards.join('') : '<div class="monthly-empty">' + T['monthly.empty'] + '</div>';

@@ -1585,6 +1585,20 @@
   </div>
 </div>
 
+<!-- Monthly note editor (月租民宿 → 編輯備註) -->
+<div id="monthlyNoteModal" class="modal-overlay hidden" onclick="if(event.target===this)closeMonthlyNote()">
+  <div class="bg-white rounded-xl p-6 w-full max-w-2xl shadow-2xl" style="max-height:90vh;overflow-y:auto">
+    <h3 id="monthlyNoteTitle" class="text-lg font-semibold mb-1">備註</h3>
+    <p class="text-xs text-text-secondary mb-4">可按 Enter 分段，換行與空行會照樣顯示在房間頁照片下方的「月租說明」。</p>
+    <textarea id="monthlyNoteText" class="form-input w-full" rows="8" style="resize:vertical;line-height:1.7;min-height:12rem;overflow:hidden" placeholder="例：&#10;帶家具・免禮金・免押金・免介紹費&#10;最短一個月，含水電網路" oninput="autoGrowNote(this)"></textarea>
+    <p id="monthlyNoteCount" class="text-xs text-text-disabled mt-1 text-right"></p>
+    <div class="flex gap-3 mt-4">
+      <button onclick="closeMonthlyNote()" class="btn btn-default flex-1">取消</button>
+      <button onclick="applyMonthlyNote()" class="btn btn-primary flex-1">完成</button>
+    </div>
+  </div>
+</div>
+
 <!-- Select Region Modal (for new property) -->
 <div id="selectRegionModal" class="modal-overlay hidden" onclick="if(event.target===this)closeSelectRegionModal()">
   <div class="bg-white rounded-xl p-6 w-full max-w-md shadow-2xl">
@@ -2005,10 +2019,59 @@ function renderMonthlyList() {
           <span class="text-sm text-text-secondary">¥</span>
           <input type="number" min="0" step="1000" class="monthly-price form-input" style="width:8rem" placeholder="月租價" value="${it ? it.price : ''}">
           <span class="text-sm text-text-secondary">/ 月</span>
-          <input type="text" maxlength="200" class="monthly-note form-input w-64" placeholder="備註（例：最短1個月，含水電）" value="${it ? escHtml(it.note || '') : ''}">
+          <textarea class="monthly-note hidden">${it ? escHtml(it.note || '') : ''}</textarea>
+          <button type="button" class="btn btn-default" onclick="openMonthlyNote(this)">✎ 編輯備註</button>
+          <span class="monthly-note-preview text-xs text-text-secondary truncate" style="max-width:14rem"></span>
         </div>
       </div>`;
   }).join('');
+  list.querySelectorAll('.monthly-row').forEach(row => updateNotePreview(row, false));
+}
+
+// ---- 備註編輯視窗: the row's hidden <textarea class="monthly-note"> holds the value,
+// so saveMonthly() reads it as before; 儲存 still has to be pressed to persist.
+const MONTHLY_NOTE_MAX = 5000; // keep in step with server.js monthly.items note cap
+let monthlyNoteRow = null;
+
+function updateNotePreview(row, dirty) {
+  const note = row.querySelector('.monthly-note').value.trim();
+  const first = note.split('\n')[0];
+  const el = row.querySelector('.monthly-note-preview');
+  el.textContent = note ? (first.length > 30 ? first.slice(0, 30) + '…' : first) + (note.includes('\n') ? ' …' : '') : '（無備註）';
+  el.classList.toggle('text-text-disabled', !note);
+  if (dirty) el.insertAdjacentHTML('beforeend', ' <span class="text-amber-700">（未儲存）</span>');
+}
+
+function autoGrowNote(ta) {
+  ta.style.height = 'auto';
+  ta.style.height = ta.scrollHeight + 'px';
+  document.getElementById('monthlyNoteCount').textContent = ta.value.length + ' / ' + MONTHLY_NOTE_MAX + ' 字';
+}
+
+function openMonthlyNote(btn) {
+  monthlyNoteRow = btn.closest('.monthly-row');
+  const name = monthlyNoteRow.querySelector('.font-medium').textContent;
+  document.getElementById('monthlyNoteTitle').textContent = '備註：' + name;
+  const ta = document.getElementById('monthlyNoteText');
+  ta.maxLength = MONTHLY_NOTE_MAX;
+  ta.value = monthlyNoteRow.querySelector('.monthly-note').value;
+  document.getElementById('monthlyNoteModal').classList.remove('hidden');
+  autoGrowNote(ta);
+  ta.focus();
+}
+
+function closeMonthlyNote() {
+  document.getElementById('monthlyNoteModal').classList.add('hidden');
+  monthlyNoteRow = null;
+}
+
+function applyMonthlyNote() {
+  if (monthlyNoteRow) {
+    const hidden = monthlyNoteRow.querySelector('.monthly-note');
+    const val = document.getElementById('monthlyNoteText').value.replace(/\s+$/, '');
+    if (val !== hidden.value) { hidden.value = val; updateNotePreview(monthlyNoteRow, true); }
+  }
+  closeMonthlyNote();
 }
 
 async function saveMonthly() {
@@ -2028,6 +2091,7 @@ async function saveMonthly() {
     await apiPost('/settings', { key: 'monthly.items', value: items });
     monthlyItems = items;
     updateCounts();
+    rows.forEach(row => updateNotePreview(row, false)); // clear （未儲存）
     showToast('月租民宿已儲存', 'success');
   } catch (err) {
     showToast('儲存失敗：' + err.message, 'error');

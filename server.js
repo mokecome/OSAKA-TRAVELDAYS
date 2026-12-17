@@ -2158,7 +2158,7 @@ app.post('/api/settings', requireAuth, (req, res) => {
       .map(it => ({
         propertyId: it.propertyId,
         price: Math.max(0, Math.round(Number(it.price) || 0)),
-        note: String(it.note || '').slice(0, 200)
+        note: String(it.note || '').replace(/\r\n?/g, '\n').slice(0, 5000) // multi-line; admin MONTHLY_NOTE_MAX
       }));
   }
   db.prepare(`INSERT INTO site_settings (key, value, updatedAt) VALUES (?, ?, CURRENT_TIMESTAMP)

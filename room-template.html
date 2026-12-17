@@ -619,6 +619,7 @@
         shareThis: '分享這間房',
         shareCopy: '複製連結',
         monthlyTitle: '月租方案',
+        monthlyNote: '月租說明',
         monthlySpecial: '月租優惠',
         perMonth: ' / 月',
         monthlyDesc: '歡迎聯絡客服洽詢月租入住日期與細節',
@@ -662,6 +663,7 @@
         shareThis: 'この部屋をシェア',
         shareCopy: 'リンクをコピー',
         monthlyTitle: 'マンスリープラン',
+        monthlyNote: 'マンスリー詳細',
         monthlySpecial: 'マンスリー特別価格',
         perMonth: ' / 月',
         monthlyDesc: '入居日や詳細はカスタマーサービスまでお気軽にお問い合わせください',
@@ -705,6 +707,7 @@
         shareThis: 'Share this room',
         shareCopy: 'Copy link',
         monthlyTitle: 'Monthly Stay',
+        monthlyNote: 'Monthly details',
         monthlySpecial: 'Monthly Special',
         perMonth: ' / month',
         monthlyDesc: 'Contact us for move-in dates and details',
@@ -994,7 +997,7 @@
         '</div></div></section>';
 
       // ========== Media & Introduction (always 2-column: video/placeholder left, intro right) ==========
-      if (videoHtml || introHtml || qiHtml) {
+      if (videoHtml || introHtml || qiHtml || (MONTHLY && MONTHLY.note)) {
         html += '<section class="py-12 lg:py-16"><div class="container mx-auto px-4 lg:px-8">';
         html += '<div class="grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-12">' + videoHtml +
           '<div><h2 class="text-2xl font-serif text-amber-900 mb-4 section-title">' + ROOM_T[lang].intro + '</h2>' +
@@ -1016,6 +1019,14 @@
             ROOM_T[lang].viewAll + '</button>' +
             '</div>' +
             '<div class="gallery-grid">' + galleryHtml + '</div></div>';
+        }
+
+        // 月租說明: the admin's free-form monthly note, below the photos, line breaks kept
+        if (MONTHLY && MONTHLY.note) {
+          html += '<div class="mt-12">' +
+            '<h3 class="text-xl font-serif mb-4" style="color:#14532d">' + ROOM_T[lang].monthlyNote + '</h3>' +
+            '<div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:20px 24px;color:#1f2937;font-size:1rem;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere">' +
+            esc(MONTHLY.note) + '</div></div>';
         }
         html += '</div></section>';
       }
@@ -1149,7 +1160,6 @@
             '<p style="color:#bbf7d0;font-size:0.9rem;font-weight:600;letter-spacing:0.1em;margin-bottom:2px">' + ROOM_T[lang].monthlySpecial + '</p>' +
             '<p style="color:#fff;font-size:2rem;font-weight:700;line-height:1.2;margin-bottom:8px">¥' + Number(MONTHLY.price).toLocaleString('en-US') +
             '<span style="font-size:1rem;font-weight:500">' + ROOM_T[lang].perMonth + '</span></p>' +
-            (MONTHLY.note ? '<p style="color:#dcfce7;font-size:0.85rem;margin-bottom:8px">' + esc(MONTHLY.note) + '</p>' : '') +
             '<p style="color:#bbf7d0;font-size:0.8rem;margin-bottom:16px">' + ROOM_T[lang].monthlyDesc + '</p>' +
             '<a href="/monthly?register=1&area=' + encodeURIComponent(lang === 'zh-TW' ? (p.regionZh || '') : (p.regionEn || '')) + '" class="booking-primary" data-gtag-label="rental_request_room" style="text-decoration:none;justify-content:center;margin-bottom:8px;background:#fff;color:#15803d;border-color:#fff;box-shadow:none">' + ROOM_T[lang].rentalRequest + '</a>' +
             '<a href="https://lin.ee/YDEZNOL" target="_blank" rel="noopener" class="booking-primary" data-gtag-label="line_monthly" style="text-decoration:none;justify-content:center;margin-bottom:8px;background:#fff;color:#15803d;border-color:#fff;box-shadow:none">' + ROOM_T[lang].monthlyLine + '</a>' +
