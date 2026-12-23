@@ -1046,6 +1046,11 @@ app.get('/rooms/:id.html', (req, res) => {
     const iconLine = `<span class="booking-icon" style="background:#06C755"><svg style="width:18px;height:18px" fill="#fff" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 5.68 2 10.2c0 4.05 3.56 7.44 8.37 8.08.33.07.77.22.89.5.1.26.07.66.03.93l-.14.88c-.04.26-.21 1.02.89.56 1.1-.46 5.93-3.5 8.1-5.98C21.66 13.6 22 11.97 22 10.2 22 5.68 17.52 2 12 2z"/></svg></span>`;
     const iconWa = `<span class="booking-icon" style="background:#25D366"><svg style="width:18px;height:18px" fill="#fff" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12c0 1.84.5 3.57 1.38 5.06L2 22l5.06-1.37C8.47 21.5 10.17 22 12 22c5.52 0 10-4.48 10-10S17.52 2 12 2z"/></svg></span>`;
     const chevron = `<svg class="booking-arrow" style="width:14px;height:14px" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>`;
+    const iconDates = `<span class="booking-icon" style="background:#16a34a"><svg style="width:18px;height:18px" fill="none" stroke="#fff" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3M3 11h18M5 5h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2z"/></svg></span>`;
+    // Nightly rooms with a calendar only: without iCal every day would look free
+    const datesBtn = !monthlyItem && p.ical_url
+      ? `<button type="button" class="booking-btn" onclick="openRoomStatus()" data-gtag-label="room_status_booking_menu">${iconDates}<span class="booking-label" data-i18n-room="bookingDatesTitle">選擇日期</span>${chevron}</button>`
+      : '';
     const airbnbBtn = p.airbnbUrl
       ? `<a href="${escHtml(trackUrl)}" target="_blank" rel="noopener" class="booking-btn airbnb-cta">${iconAirbnb}<span class="booking-label">線上預約</span>${chevron}</a>`
       : '';
@@ -1056,7 +1061,7 @@ app.get('/rooms/:id.html', (req, res) => {
     const iconForm = `<span class="booking-icon" style="background:#16a34a"><svg style="width:18px;height:18px" fill="none" stroke="#fff" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg></span>`;
     const registerBtn = `<a href="/monthly?register=1&amp;area=${encodeURIComponent(p.regionZh || '')}" id="mobileRegisterBtn" class="booking-btn" data-gtag-label="rental_request_room_mobile">${iconForm}<span class="booking-label" id="mobileRegisterLabel">租屋需求登記</span>${chevron}</a>`;
     const mobileBarHtml = `<div id="mobileBookingBar" class="mobile-booking-bar booking-wrapper" style="flex-direction:column;align-items:stretch;padding:0;background:transparent;border-top:none;box-shadow:none;">` +
-      `<div class="booking-popup" style="bottom:100%;top:auto;margin:0 0 8px 0;">${monthlyItem ? registerBtn : airbnbBtn}${lineBtn}${waBtn}</div>` +
+      `<div class="booking-popup" style="bottom:100%;top:auto;margin:0 0 8px 0;">${datesBtn}${monthlyItem ? registerBtn : airbnbBtn}${lineBtn}${waBtn}</div>` +
       `<button type="button" class="booking-primary" onclick="toggleBookingPopup(this)" style="border-radius:0;${monthlyItem ? 'background:linear-gradient(135deg,#16a34a,#15803d);border-color:#15803d;' : ''}">` +
       `<span id="mobileBookingBarText">${monthlyItem ? '月租洽詢 ¥' + monthlyItem.price.toLocaleString('en-US') + ' / 月' : '立即預訂'}</span>` +
       `<svg style="width:16px;height:16px" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7"/></svg>` +
