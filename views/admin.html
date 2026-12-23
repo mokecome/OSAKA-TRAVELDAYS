@@ -1586,14 +1586,17 @@
 </div>
 
 <!-- Monthly note editor (月租民宿 → 編輯備註) -->
-<div id="monthlyNoteModal" class="modal-overlay hidden" onclick="if(event.target===this)closeMonthlyNote()">
-  <div class="bg-white rounded-xl p-6 w-full max-w-2xl shadow-2xl" style="max-height:90vh;overflow-y:auto">
+<div id="monthlyNoteModal" class="modal-overlay hidden" onclick="if(event.target===this)cancelMonthlyNote()">
+  <!-- title and buttons stay put; only #monthlyNoteScroll scrolls when the note is long -->
+  <div class="bg-white rounded-xl p-6 w-full shadow-2xl flex flex-col" style="max-width:56rem;max-height:92vh">
     <h3 id="monthlyNoteTitle" class="text-lg font-semibold mb-1">備註</h3>
     <p class="text-xs text-text-secondary mb-4">可按 Enter 分段，換行與空行會照樣顯示在房間頁照片下方的「月租說明」。</p>
-    <textarea id="monthlyNoteText" class="form-input w-full" rows="8" style="resize:vertical;line-height:1.7;min-height:12rem;overflow:hidden" placeholder="例：&#10;帶家具・免禮金・免押金・免介紹費&#10;最短一個月，含水電網路" oninput="autoGrowNote(this)"></textarea>
+    <div id="monthlyNoteScroll" style="flex:1 1 auto;min-height:0;overflow-y:auto">
+      <textarea id="monthlyNoteText" class="form-input w-full" style="display:block;resize:none;font-size:1rem;line-height:1.7;min-height:50vh;overflow:hidden" placeholder="例：&#10;帶家具・免禮金・免押金・免介紹費&#10;最短一個月，含水電網路" oninput="autoGrowNote(this)"></textarea>
+    </div>
     <p id="monthlyNoteCount" class="text-xs text-text-disabled mt-1 text-right"></p>
     <div class="flex gap-3 mt-4">
-      <button onclick="closeMonthlyNote()" class="btn btn-default flex-1">取消</button>
+      <button onclick="cancelMonthlyNote()" class="btn btn-default flex-1">取消</button>
       <button onclick="applyMonthlyNote()" class="btn btn-primary flex-1">完成</button>
     </div>
   </div>
@@ -2030,7 +2033,6 @@ function renderMonthlyList() {
 
 // ---- 備註編輯視窗: the row's hidden <textarea class="monthly-note"> holds the value,
 // so saveMonthly() reads it as before; 儲存 still has to be pressed to persist.
-const MONTHLY_NOTE_MAX = 5000; // keep in step with server.js monthly.items note cap
 let monthlyNoteRow = null;
 
 function updateNotePreview(row, dirty) {
@@ -2043,9 +2045,12 @@ function updateNotePreview(row, dirty) {
 }
 
 function autoGrowNote(ta) {
+  const box = document.getElementById('monthlyNoteScroll');
+  const top = box.scrollTop; // collapsing to 'auto' to measure would lose the scroll position
   ta.style.height = 'auto';
-  ta.style.height = ta.scrollHeight + 'px';
-  document.getElementById('monthlyNoteCount').textContent = ta.value.length + ' / ' + MONTHLY_NOTE_MAX + ' 字';
+  ta.style.height = (ta.scrollHeight + ta.offsetHeight - ta.clientHeight) + 'px'; // + borders
+  box.scrollTop = top;
+  document.getElementById('monthlyNoteCount').textContent = ta.value.length.toLocaleString('en-US') + ' 字';
 }
 
 function openMonthlyNote(btn) {
@@ -2053,11 +2058,21 @@ function openMonthlyNote(btn) {
   const name = monthlyNoteRow.querySelector('.font-medium').textContent;
   document.getElementById('monthlyNoteTitle').textContent = '備註：' + name;
   const ta = document.getElementById('monthlyNoteText');
-  ta.maxLength = MONTHLY_NOTE_MAX;
   ta.value = monthlyNoteRow.querySelector('.monthly-note').value;
   document.getElementById('monthlyNoteModal').classList.remove('hidden');
   autoGrowNote(ta);
   ta.focus();
+  document.getElementById('monthlyNoteScroll').scrollTop = 0;
+}
+
+// The edited text without trailing blank space, as 完成 would store it
+const editedMonthlyNote = () => document.getElementById('monthlyNoteText').value.replace(/\s+$/, '');
+
+// 取消 / click outside: ask before throwing away typed text
+function cancelMonthlyNote() {
+  if (monthlyNoteRow && editedMonthlyNote() !== monthlyNoteRow.querySelector('.monthly-note').value.replace(/\s+$/, '')
+    && !confirm('備註尚未套用，確定要放棄嗎？')) return;
+  closeMonthlyNote();
 }
 
 function closeMonthlyNote() {
@@ -2068,7 +2083,7 @@ function closeMonthlyNote() {
 function applyMonthlyNote() {
   if (monthlyNoteRow) {
     const hidden = monthlyNoteRow.querySelector('.monthly-note');
-    const val = document.getElementById('monthlyNoteText').value.replace(/\s+$/, '');
+    const val = editedMonthlyNote();
     if (val !== hidden.value) { hidden.value = val; updateNotePreview(monthlyNoteRow, true); }
   }
   closeMonthlyNote();

@@ -2172,7 +2172,7 @@ app.post('/api/settings', requireAuth, (req, res) => {
       .map(it => ({
         propertyId: it.propertyId,
         price: Math.max(0, Math.round(Number(it.price) || 0)),
-        note: String(it.note || '').replace(/\r\n?/g, '\n').slice(0, 5000) // multi-line; admin MONTHLY_NOTE_MAX
+        note: String(it.note || '').replace(/\r\n?/g, '\n') // multi-line, no length cap
       }));
   }
   db.prepare(`INSERT INTO site_settings (key, value, updatedAt) VALUES (?, ?, CURRENT_TIMESTAMP)
