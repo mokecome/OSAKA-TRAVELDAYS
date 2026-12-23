@@ -1047,10 +1047,13 @@ app.get('/rooms/:id.html', (req, res) => {
     const iconWa = `<span class="booking-icon" style="background:#25D366"><svg style="width:18px;height:18px" fill="#fff" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12c0 1.84.5 3.57 1.38 5.06L2 22l5.06-1.37C8.47 21.5 10.17 22 12 22c5.52 0 10-4.48 10-10S17.52 2 12 2z"/></svg></span>`;
     const chevron = `<svg class="booking-arrow" style="width:14px;height:14px" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>`;
     const iconDates = `<span class="booking-icon" style="background:#16a34a"><svg style="width:18px;height:18px" fill="none" stroke="#fff" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3M3 11h18M5 5h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2z"/></svg></span>`;
-    // Nightly rooms with a calendar only: without iCal every day would look free
-    const datesBtn = !monthlyItem && p.ical_url
-      ? `<button type="button" class="booking-btn" onclick="openRoomStatus()" data-gtag-label="room_status_booking_menu">${iconDates}<span class="booking-label" data-i18n-room="bookingDatesTitle">選擇日期</span>${chevron}</button>`
-      : '';
+    // Opens this room's 房間狀態 calendar. Monthly pages always offer it, like their
+    // sidebar; nightly pages only with iCal, or every day would look free
+    const datesBtnFor = (i18nKey, label, gtag) =>
+      `<button type="button" class="booking-btn" onclick="openRoomStatus()" data-gtag-label="${gtag}">${iconDates}<span class="booking-label" data-i18n-room="${i18nKey}">${label}</span>${chevron}</button>`;
+    const datesBtn = monthlyItem
+      ? datesBtnFor('rsOpen', '房間狀態', 'room_status_monthly_mobile')
+      : p.ical_url ? datesBtnFor('bookingDatesTitle', '選擇日期', 'room_status_booking_menu') : '';
     const airbnbBtn = p.airbnbUrl
       ? `<a href="${escHtml(trackUrl)}" target="_blank" rel="noopener" class="booking-btn airbnb-cta">${iconAirbnb}<span class="booking-label">線上預約</span>${chevron}</a>`
       : '';
